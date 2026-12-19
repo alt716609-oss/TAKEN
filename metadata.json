@@ -1,0 +1,6 @@
+{
+  "name": "99flip — Provably Fair PS99 Arena",
+  "description": "Sleek PS99 RAP duels arcade featuring Coinflip, 3D Dice Duels, Color Dice, Jackpot Vault, seasonal themes, and transparent SHA-256 provably fair verification.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

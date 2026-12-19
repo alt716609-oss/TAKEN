@@ -1,0 +1,896 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Bricolage Grotesque', system-ui, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --vault-canvas: #0a141b;
+    --vault-surface: #10202a;
+    --vault-elevated: #172b38;
+    --vault-border: rgba(154, 219, 238, 0.2);
+    --vault-card-bg: linear-gradient(180deg, rgba(16, 31, 41, 0.96) 0%, rgba(10, 22, 30, 0.99) 100%);
+    --vault-card-border: rgba(165, 228, 245, 0.17);
+    --vault-card-top-gloss: rgba(224, 247, 255, 0.16);
+    --game-card-bg: #041510;
+    --game-card-border: rgba(110, 231, 183, 0.28);
+    --game-card-hover-border: rgba(125, 211, 252, 0.72);
+    --game-card-glow: rgba(16, 185, 129, 0.45);
+    --game-card-tint: linear-gradient(180deg, rgba(16, 185, 129, 0.08) 0%, transparent 55%);
+    --game-card-scrim: linear-gradient(to top, rgba(4, 16, 11, 0.95) 0%, rgba(5, 20, 14, 0.65) 55%, transparent 100%);
+    --game-card-img-filter: none;
+    --game-banner-bg: radial-gradient(
+      ellipse 70% 135% at 10% 50%,
+      rgba(14, 116, 110, 0.42) 0%,
+      rgba(7, 28, 30, 0.95) 54%,
+      rgba(9, 20, 28, 0.99) 100%
+    );
+    --game-banner-border: rgba(110, 231, 214, 0.28);
+    --header-bg: rgba(10, 21, 29, 0.94);
+    --header-top-bg: #071016;
+    --header-border: rgba(148, 218, 238, 0.2);
+    --scrollbar-thumb: #24404d;
+    --scrollbar-thumb-hover: #356072;
+    --prism-line: linear-gradient(
+      90deg,
+      rgba(16, 185, 129, 0.65),
+      rgba(56, 189, 248, 0.85),
+      rgba(245, 158, 11, 0.7),
+      rgba(244, 63, 94, 0.6)
+    );
+  }
+
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--vault-canvas);
+    color: #f1f5f9;
+    transition: background-color 320ms ease;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Smooth slim scrollbars matching Obsidian Vault theme */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Season-aware header & sidebar chrome */
+.site-header-surface {
+  background-color: var(--header-bg);
+  border-color: var(--header-border);
+  transition: background-color 320ms ease, border-color 320ms ease;
+}
+
+.site-header-strip {
+  background-color: var(--header-top-bg);
+  border-color: var(--header-border);
+  transition: background-color 320ms ease, border-color 320ms ease;
+}
+
+/* Season-aware card surfaces */
+.vault-card {
+  background: var(--vault-card-bg);
+  border: 1px solid var(--vault-card-border);
+  box-shadow:
+    0 16px 36px -18px rgba(0, 0, 0, 0.9),
+    inset 0 1px 0 var(--vault-card-top-gloss);
+  transition: background 320ms ease, border-color 280ms ease, box-shadow 280ms ease;
+}
+
+/* Season-aware signature game cards */
+.game-card-emerald {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--game-card-bg);
+  border: 1px solid var(--game-card-border);
+  box-shadow:
+    0 18px 38px -18px rgba(0, 0, 0, 0.94),
+    inset 0 1px 0 var(--vault-card-top-gloss);
+  transition:
+    transform 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 220ms ease,
+    box-shadow 220ms ease;
+}
+
+.game-card-emerald img {
+  filter: var(--game-card-img-filter);
+  transition: transform 300ms ease-out, filter 320ms ease;
+}
+
+.game-card-seasonal-tint {
+  background: var(--game-card-tint);
+  transition: background 320ms ease;
+}
+
+.game-card-scrim {
+  background: var(--game-card-scrim);
+  transition: background 320ms ease;
+}
+
+.game-card-emerald:hover {
+  transform: translateY(-4px);
+  border-color: var(--game-card-hover-border);
+  box-shadow:
+    0 24px 48px -16px rgba(0, 0, 0, 0.96),
+    0 0 34px -10px var(--game-card-glow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.game-banner-emerald {
+  position: relative;
+  overflow: hidden;
+  background: var(--game-banner-bg);
+  border: 1px solid var(--game-banner-border);
+  box-shadow:
+    0 16px 36px -18px rgba(0, 0, 0, 0.9),
+    inset 0 1px 0 var(--vault-card-top-gloss);
+  transition: background 320ms ease, border-color 280ms ease;
+}
+
+.vault-card-interactive {
+  position: relative;
+  overflow: hidden;
+  transition:
+    transform 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 220ms ease,
+    box-shadow 220ms ease;
+}
+
+.vault-card-interactive::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(112deg, transparent 32%, rgba(255, 255, 255, 0.075) 50%, transparent 68%);
+  transform: translateX(-115%);
+  transition: transform 600ms cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+
+.vault-card-interactive:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    0 22px 44px -16px rgba(2, 6, 23, 0.95),
+    0 0 0 1px rgba(56, 189, 248, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.13);
+}
+
+.vault-card-interactive:hover::after {
+  transform: translateX(115%);
+}
+
+/* Tactile Sculpted 3D-Bevel Arena Buttons */
+.btn-emerald {
+  background: linear-gradient(180deg, #34d399 0%, #10b981 100%);
+  color: #04130d;
+  border: 1px solid rgba(110, 231, 183, 0.45);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    inset 0 -2px 0 rgba(6, 78, 59, 0.45),
+    0 8px 20px -6px rgba(16, 185, 129, 0.55);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms ease, box-shadow 160ms ease;
+}
+
+.btn-emerald:hover:not(:disabled) {
+  filter: brightness(1.07);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -2px 0 rgba(6, 78, 59, 0.45),
+    0 12px 26px -6px rgba(16, 185, 129, 0.72);
+}
+
+.btn-emerald:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+}
+
+.btn-primary {
+  background: linear-gradient(180deg, #38bdf8 0%, #2563eb 100%);
+  color: #ffffff;
+  border: 1px solid rgba(125, 211, 252, 0.4);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    inset 0 -2px 0 rgba(30, 58, 138, 0.55),
+    0 8px 20px -6px rgba(37, 99, 235, 0.55);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms ease, box-shadow 160ms ease;
+}
+
+.btn-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    inset 0 -2px 0 rgba(30, 58, 138, 0.55),
+    0 12px 26px -6px rgba(56, 189, 248, 0.65);
+}
+
+.btn-primary:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+}
+
+.btn-ruby {
+  background: linear-gradient(180deg, #fb7185 0%, #e11d48 100%);
+  color: #ffffff;
+  border: 1px solid rgba(253, 164, 175, 0.38);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    inset 0 -2px 0 rgba(136, 19, 55, 0.55),
+    0 8px 20px -6px rgba(225, 29, 72, 0.55);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms ease, box-shadow 160ms ease;
+}
+
+.btn-ruby:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.btn-ruby:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+}
+
+.btn-crimson {
+  background: linear-gradient(180deg, #f43f5e 0%, #dc2626 100%);
+  color: #ffffff;
+  border: 1px solid rgba(253, 164, 175, 0.36);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -2px 0 rgba(127, 29, 29, 0.55),
+    0 8px 20px -6px rgba(220, 38, 38, 0.58);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms ease, box-shadow 160ms ease;
+}
+
+.btn-crimson:hover:not(:disabled) {
+  filter: brightness(1.08);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -2px 0 rgba(127, 29, 29, 0.55),
+    0 12px 26px -6px rgba(244, 63, 94, 0.72);
+}
+
+.btn-crimson:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+}
+
+.btn-gold {
+  background: linear-gradient(180deg, #fcd34d 0%, #f59e0b 100%);
+  color: #1c1002;
+  border: 1px solid rgba(254, 240, 138, 0.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -2px 0 rgba(146, 64, 14, 0.45),
+    0 8px 20px -6px rgba(245, 158, 11, 0.55);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms ease, box-shadow 160ms ease;
+}
+
+.btn-gold:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.btn-gold:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+}
+
+.btn-discord {
+  background: linear-gradient(180deg, #6d78ff 0%, #5865F2 100%);
+  color: #ffffff;
+  border: 1px solid rgba(165, 180, 252, 0.35);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 0 -2px 0 rgba(49, 46, 129, 0.55),
+    0 8px 20px -6px rgba(88, 101, 242, 0.55);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms ease, box-shadow 160ms ease;
+}
+
+.btn-discord:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.btn-discord:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+}
+
+.btn-surface {
+  background: linear-gradient(180deg, var(--vault-elevated) 0%, var(--vault-surface) 100%);
+  color: #e2e8f0;
+  border: 1px solid var(--vault-border);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 4px 12px -4px rgba(2, 6, 12, 0.65);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms ease, border-color 160ms ease;
+}
+
+.btn-surface:hover:not(:disabled) {
+  filter: brightness(1.12);
+  border-color: var(--vault-card-top-gloss);
+  color: #ffffff;
+}
+
+.btn-surface:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+}
+
+@keyframes modalEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes backdropEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes cardEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes heroSheenSweep {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  35%, 100% {
+    transform: translateX(220%) skewX(-18deg);
+  }
+}
+
+@keyframes bulbTwinkle {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+}
+
+@keyframes gemFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes diceTumble {
+  0% {
+    transform: perspective(520px) rotateX(0deg) rotateY(0deg) rotateZ(0deg) translateY(0px) scale(1);
+  }
+  20% {
+    transform: perspective(520px) rotateX(34deg) rotateY(-28deg) rotateZ(-12deg) translateY(-9px) scale(1.12);
+  }
+  45% {
+    transform: perspective(520px) rotateX(-28deg) rotateY(32deg) rotateZ(10deg) translateY(-4px) scale(0.95);
+  }
+  70% {
+    transform: perspective(520px) rotateX(20deg) rotateY(-18deg) rotateZ(-7deg) translateY(-7px) scale(1.07);
+  }
+  100% {
+    transform: perspective(520px) rotateX(0deg) rotateY(0deg) rotateZ(0deg) translateY(0px) scale(1);
+  }
+}
+
+@keyframes diceLandBounce {
+  0% {
+    transform: scale(1.16) translateY(-8px);
+  }
+  55% {
+    transform: scale(0.94) translateY(2px);
+  }
+  80% {
+    transform: scale(1.04) translateY(-1px);
+  }
+  100% {
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes coinFlipHeads {
+  0% {
+    transform: perspective(1200px) translateY(0px) rotateY(0deg) rotateX(0deg) scale(1);
+  }
+  16% {
+    transform: perspective(1200px) translateY(-64px) rotateY(420deg) rotateX(18deg) scale(1.16);
+  }
+  40% {
+    transform: perspective(1200px) translateY(-88px) rotateY(1080deg) rotateX(8deg) scale(1.24);
+  }
+  64% {
+    transform: perspective(1200px) translateY(-32px) rotateY(1560deg) rotateX(-10deg) scale(1.1);
+  }
+  81% {
+    transform: perspective(1200px) translateY(0px) rotateY(1790deg) rotateX(4deg) scale(0.95);
+  }
+  90% {
+    transform: perspective(1200px) translateY(-10px) rotateY(1804deg) rotateX(-2deg) scale(1.03);
+  }
+  96% {
+    transform: perspective(1200px) translateY(-2px) rotateY(1799deg) rotateX(0deg) scale(0.99);
+  }
+  100% {
+    transform: perspective(1200px) translateY(0px) rotateY(1800deg) rotateX(0deg) scale(1);
+  }
+}
+
+@keyframes coinFlipTails {
+  0% {
+    transform: perspective(1200px) translateY(0px) rotateY(0deg) rotateX(0deg) scale(1);
+  }
+  16% {
+    transform: perspective(1200px) translateY(-64px) rotateY(420deg) rotateX(18deg) scale(1.16);
+  }
+  40% {
+    transform: perspective(1200px) translateY(-88px) rotateY(1080deg) rotateX(8deg) scale(1.24);
+  }
+  64% {
+    transform: perspective(1200px) translateY(-32px) rotateY(1560deg) rotateX(-10deg) scale(1.1);
+  }
+  81% {
+    transform: perspective(1200px) translateY(0px) rotateY(1970deg) rotateX(4deg) scale(0.95);
+  }
+  90% {
+    transform: perspective(1200px) translateY(-10px) rotateY(1984deg) rotateX(-2deg) scale(1.03);
+  }
+  96% {
+    transform: perspective(1200px) translateY(-2px) rotateY(1979deg) rotateX(0deg) scale(0.99);
+  }
+  100% {
+    transform: perspective(1200px) translateY(0px) rotateY(1980deg) rotateX(0deg) scale(1);
+  }
+}
+
+@keyframes coinShadowPulse {
+  0%, 100% {
+    transform: scaleX(1);
+    opacity: 0.68;
+  }
+  40% {
+    transform: scaleX(0.34);
+    opacity: 0.16;
+  }
+  81% {
+    transform: scaleX(1.08);
+    opacity: 0.78;
+  }
+  90% {
+    transform: scaleX(0.9);
+    opacity: 0.56;
+  }
+}
+
+@keyframes coinImpactRing {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.92;
+  }
+  100% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+}
+
+@keyframes impactRing {
+  0% {
+    transform: scale(0.65);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+@keyframes particleBurst {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(var(--px, 80px), var(--py, -80px), 0) scale(0.15) rotate(320deg);
+    opacity: 0;
+  }
+}
+
+@keyframes hitPulse {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.08);
+  }
+}
+
+@keyframes flapperTick {
+  0% {
+    transform: translateX(-50%) rotate(0deg);
+  }
+  20% {
+    transform: translateX(-50%) rotate(-18deg);
+  }
+  45% {
+    transform: translateX(-50%) rotate(12deg);
+  }
+  70% {
+    transform: translateX(-50%) rotate(-8deg);
+  }
+  100% {
+    transform: translateX(-50%) rotate(0deg);
+  }
+}
+
+@keyframes potShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+}
+
+/* True 6-sided 3D Die Cube */
+.die-scene {
+  perspective: 720px;
+}
+
+.die-cube {
+  position: relative;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+.die-face {
+  position: absolute;
+  inset: 0;
+  border-radius: 16%;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+  gap: 11%;
+  padding: 17%;
+  box-shadow:
+    inset 0 2px 5px rgba(255, 255, 255, 0.34),
+    inset 0 -3px 7px rgba(0, 0, 0, 0.42);
+  backface-visibility: hidden;
+}
+
+.animate-modal-enter {
+  animation: modalEnter 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-backdrop-enter {
+  animation: backdropEnter 160ms ease-out forwards;
+}
+
+.animate-card-enter {
+  animation: cardEnter 260ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-dice-roll {
+  animation: diceTumble 420ms cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-dice-land {
+  animation: diceLandBounce 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-coin-heads {
+  animation: coinFlipHeads 2.1s cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+}
+
+.animate-coin-tails {
+  animation: coinFlipTails 2.1s cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+}
+
+.animate-coin-shadow {
+  animation: coinShadowPulse 2.1s cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+}
+
+.animate-coin-impact {
+  animation: coinImpactRing 750ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-impact-ring {
+  animation: impactRing 540ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-particle-burst {
+  animation: particleBurst var(--pdur, 720ms) cubic-bezier(0.16, 0.88, 0.32, 1) forwards;
+}
+
+.animate-hit-pulse {
+  animation: hitPulse 1.1s ease-in-out infinite;
+}
+
+.animate-flapper-tick {
+  transform-origin: 50% 4px;
+  animation: flapperTick 220ms ease-in-out infinite;
+}
+
+.animate-hero-sheen {
+  animation: heroSheenSweep 7.5s ease-in-out infinite;
+}
+
+.animate-bulb-twinkle {
+  animation: bulbTwinkle 2.4s ease-in-out infinite;
+}
+
+.animate-gem-float {
+  animation: gemFloat 3.6s ease-in-out infinite;
+}
+
+.animate-pot-shimmer {
+  animation: potShimmer 2.5s linear infinite;
+}
+
+@keyframes marqueeScroll {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-marquee {
+  animation: marqueeScroll 32s linear infinite;
+}
+
+.animate-marquee:hover {
+  animation-play-state: paused;
+}
+
+.arena-prism-line {
+  background: var(--prism-line);
+}
+
+/* Studio-grade seasonal themes */
+:root[data-season="christmas"] {
+  --vault-canvas: #09131a;
+  --vault-surface: #0e1e28;
+  --vault-elevated: #142a37;
+  --vault-border: rgba(148, 226, 246, 0.24);
+  --vault-card-bg: linear-gradient(180deg, rgba(14, 30, 40, 0.96) 0%, rgba(9, 21, 29, 0.99) 100%);
+  --vault-card-border: rgba(152, 228, 246, 0.2);
+  --vault-card-top-gloss: rgba(224, 247, 255, 0.22);
+  --game-card-bg: #041510;
+  --game-card-border: rgba(110, 231, 183, 0.32);
+  --game-card-hover-border: rgba(186, 230, 253, 0.85);
+  --game-card-glow: rgba(56, 189, 248, 0.5);
+  --game-card-tint: radial-gradient(ellipse 90% 65% at 50% 0%, rgba(125, 211, 252, 0.24) 0%, rgba(14, 116, 144, 0.1) 48%, transparent 78%);
+  --game-card-scrim: linear-gradient(to top, rgba(6, 18, 28, 0.96) 0%, rgba(8, 26, 36, 0.64) 55%, transparent 100%);
+  --game-card-img-filter: saturate(1.06) brightness(1.02) hue-rotate(6deg);
+  --game-banner-bg: radial-gradient(
+    ellipse 72% 140% at 10% 50%,
+    rgba(16, 128, 108, 0.48) 0%,
+    rgba(6, 30, 34, 0.95) 54%,
+    rgba(8, 18, 26, 0.99) 100%
+  );
+  --game-banner-border: rgba(148, 233, 230, 0.32);
+  --header-bg: rgba(8, 20, 28, 0.95);
+  --header-top-bg: #061016;
+  --header-border: rgba(148, 222, 242, 0.22);
+  --scrollbar-thumb: #244a59;
+  --scrollbar-thumb-hover: #387187;
+  --prism-line: linear-gradient(90deg, #ef4444, #22c55e, #facc15, #38bdf8);
+}
+
+:root[data-season="autumn"] {
+  --vault-canvas: #160f0b;
+  --vault-surface: #211711;
+  --vault-elevated: #2c1f16;
+  --vault-border: rgba(245, 166, 75, 0.25);
+  --vault-card-bg: linear-gradient(180deg, rgba(35, 24, 18, 0.96) 0%, rgba(23, 15, 11, 0.99) 100%);
+  --vault-card-border: rgba(245, 166, 75, 0.2);
+  --vault-card-top-gloss: rgba(254, 215, 170, 0.16);
+  --game-card-bg: #1b0f08;
+  --game-card-border: rgba(245, 158, 11, 0.34);
+  --game-card-hover-border: rgba(251, 191, 36, 0.85);
+  --game-card-glow: rgba(234, 88, 12, 0.52);
+  --game-card-tint: radial-gradient(ellipse 95% 80% at 50% 0%, rgba(249, 115, 22, 0.34) 0%, rgba(124, 45, 18, 0.28) 55%, rgba(27, 15, 8, 0.38) 100%);
+  --game-card-scrim: linear-gradient(to top, rgba(24, 12, 6, 0.96) 0%, rgba(36, 18, 8, 0.68) 56%, transparent 100%);
+  --game-card-img-filter: sepia(0.28) saturate(1.12) hue-rotate(-26deg);
+  --game-banner-bg: radial-gradient(
+    ellipse 72% 140% at 10% 50%,
+    rgba(194, 82, 18, 0.44) 0%,
+    rgba(42, 22, 12, 0.96) 54%,
+    rgba(22, 14, 10, 0.99) 100%
+  );
+  --game-banner-border: rgba(251, 146, 60, 0.32);
+  --header-bg: rgba(24, 16, 11, 0.95);
+  --header-top-bg: #120c08;
+  --header-border: rgba(245, 158, 11, 0.24);
+  --scrollbar-thumb: #593822;
+  --scrollbar-thumb-hover: #7c4f31;
+  --prism-line: linear-gradient(90deg, #b91c1c, #ea580c, #f59e0b, #fbbf24);
+}
+
+:root[data-season="halloween"] {
+  --vault-canvas: #0e0916;
+  --vault-surface: #171024;
+  --vault-elevated: #211633;
+  --vault-border: rgba(192, 132, 252, 0.25);
+  --vault-card-bg: linear-gradient(180deg, rgba(26, 17, 40, 0.96) 0%, rgba(16, 10, 26, 0.99) 100%);
+  --vault-card-border: rgba(192, 132, 252, 0.22);
+  --vault-card-top-gloss: rgba(233, 213, 255, 0.16);
+  --game-card-bg: #130b20;
+  --game-card-border: rgba(249, 115, 22, 0.36);
+  --game-card-hover-border: rgba(192, 132, 252, 0.88);
+  --game-card-glow: rgba(168, 85, 247, 0.56);
+  --game-card-tint: radial-gradient(ellipse 95% 80% at 50% 0%, rgba(168, 85, 247, 0.36) 0%, rgba(76, 29, 149, 0.34) 55%, rgba(19, 11, 32, 0.42) 100%);
+  --game-card-scrim: linear-gradient(to top, rgba(16, 9, 28, 0.97) 0%, rgba(28, 14, 46, 0.7) 56%, transparent 100%);
+  --game-card-img-filter: saturate(1.1) contrast(1.04) hue-rotate(115deg);
+  --game-banner-bg: radial-gradient(
+    ellipse 72% 140% at 10% 50%,
+    rgba(126, 34, 206, 0.48) 0%,
+    rgba(30, 16, 44, 0.96) 54%,
+    rgba(15, 10, 23, 0.99) 100%
+  );
+  --game-banner-border: rgba(249, 115, 22, 0.34);
+  --header-bg: rgba(15, 10, 24, 0.95);
+  --header-top-bg: #0a0611;
+  --header-border: rgba(168, 85, 247, 0.28);
+  --scrollbar-thumb: #462a68;
+  --scrollbar-thumb-hover: #643c96;
+  --prism-line: linear-gradient(90deg, #9333ea, #f97316, #84cc16, #a855f7);
+}
+
+:root[data-season="normal"] {
+  --vault-canvas: #090c11;
+  --vault-surface: #0f141c;
+  --vault-elevated: #151c27;
+  --vault-border: rgba(148, 163, 184, 0.16);
+  --vault-card-bg: linear-gradient(180deg, rgba(16, 21, 30, 0.96) 0%, rgba(11, 15, 22, 0.99) 100%);
+  --vault-card-border: rgba(148, 163, 184, 0.14);
+  --vault-card-top-gloss: rgba(255, 255, 255, 0.08);
+  --game-card-bg: #0c1017;
+  --game-card-border: rgba(148, 163, 184, 0.2);
+  --game-card-hover-border: rgba(56, 189, 248, 0.62);
+  --game-card-glow: rgba(56, 189, 248, 0.32);
+  --game-card-tint: radial-gradient(ellipse 90% 70% at 50% 0%, rgba(56, 189, 248, 0.14) 0%, rgba(15, 23, 42, 0.3) 55%, rgba(9, 12, 17, 0.4) 100%);
+  --game-card-scrim: linear-gradient(to top, rgba(9, 12, 17, 0.97) 0%, rgba(13, 18, 26, 0.68) 56%, transparent 100%);
+  --game-card-img-filter: saturate(0.86) contrast(1.04) brightness(0.95);
+  --game-banner-bg: radial-gradient(
+    ellipse 70% 130% at 10% 50%,
+    rgba(30, 58, 92, 0.34) 0%,
+    rgba(13, 18, 26, 0.97) 55%,
+    rgba(9, 12, 17, 0.99) 100%
+  );
+  --game-banner-border: rgba(148, 163, 184, 0.18);
+  --header-bg: rgba(11, 15, 21, 0.96);
+  --header-top-bg: #070a0e;
+  --header-border: rgba(148, 163, 184, 0.14);
+  --scrollbar-thumb: #243041;
+  --scrollbar-thumb-hover: #35475f;
+  --prism-line: linear-gradient(90deg, rgba(148, 163, 184, 0.22), rgba(56, 189, 248, 0.52), rgba(148, 163, 184, 0.22));
+}
+
+@keyframes bulbFlicker {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(0.96);
+  }
+  18% {
+    opacity: 1;
+    transform: scale(1.16);
+  }
+  22% {
+    opacity: 0.38;
+    transform: scale(0.9);
+  }
+  28% {
+    opacity: 0.98;
+    transform: scale(1.1);
+  }
+  65% {
+    opacity: 0.85;
+    transform: scale(1.04);
+  }
+}
+
+.animate-bulb-flicker {
+  animation: bulbFlicker 2.8s ease-in-out infinite;
+}
+
+@keyframes auroraShift {
+  0%, 100% {
+    transform: translateX(-6%) scaleY(1);
+    opacity: 0.34;
+  }
+  50% {
+    transform: translateX(6%) scaleY(1.16);
+    opacity: 0.5;
+  }
+}
+
+.animate-aurora {
+  animation: auroraShift 12s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-modal-enter,
+  .animate-backdrop-enter,
+  .animate-card-enter,
+  .animate-dice-roll,
+  .animate-dice-land,
+  .animate-coin-heads,
+  .animate-coin-tails,
+  .animate-coin-shadow,
+  .animate-coin-impact,
+  .animate-impact-ring,
+  .animate-particle-burst,
+  .animate-hit-pulse,
+  .animate-flapper-tick,
+  .animate-hero-sheen,
+  .animate-bulb-twinkle,
+  .animate-bulb-flicker,
+  .animate-aurora,
+  .animate-gem-float,
+  .animate-pot-shimmer,
+  .animate-marquee {
+    animation: none;
+  }
+
+  .vault-card-interactive,
+  .vault-card-interactive::after {
+    transition: none;
+    transform: none;
+  }
+}

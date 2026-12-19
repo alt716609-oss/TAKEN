@@ -1,0 +1,73 @@
+{
+  "profilesByDiscordId": {},
+  "profilesByRobloxId": {},
+  "registeredUsersByUid": {},
+  "tradesById": {},
+  "transactionsByDiscordId": {},
+  "transactionsByRobloxId": {},
+  "transactionsByUid": {},
+  "botSettings": {
+    "ownerOnlyTickets": false,
+    "announcementChannelId": ""
+  },
+  "autoBotSettings": {
+    "enabled": true,
+    "autoApproveDeposits": true,
+    "autoFulfillWithdrawals": true,
+    "maxAutoWithdrawGems": 500000000000,
+    "botSecret": "",
+    "lastSeenAtMs": null
+  },
+  "autoBotLogs": [],
+  "processedBotDepositIds": {},
+  "rooms": [],
+  "coinflips": [],
+  "jackpots": [],
+  "promoCodes": {},
+  "promoRedemptions": {},
+  "siteConfig": {
+    "holderRobloxUsername": "littlechimp_og",
+    "tradeServerUrl": "",
+    "queueOpen": true,
+    "showHolidayLights": false
+  },
+  "taxTreasury": {
+    "gems": 0,
+    "pets": [],
+    "totalTaxGemsCollected": 0,
+    "totalTaxPetsCollected": 0,
+    "giveawaysCount": 0,
+    "eventsCreated": 0,
+    "history": []
+  },
+  "settledMatchIds": {},
+  "forcedDuelWinners": {},
+  "forcedJackpotWinners": {},
+  "chatMessages": [],
+  "rainState": {
+    "active": false,
+    "potGems": 0,
+    "endsAtMs": 0,
+    "startedBy": "",
+    "participants": []
+  },
+  "liveGiveaway": null,
+  "pendingProofClaims": {},
+  "tipHistory": [],
+  "processedTipKeys": {},
+  "savedOAuthMembersByDiscordId": {},
+  "lastMemberBackupSnapshot": null,
+  "launchCountdown": {
+    "status": "counting",
+    "startedAtMs": 1797613941272,
+    "endsAtMs": 1797628341272,
+    "durationMs": 14400000,
+    "startDmSentAtMs": null,
+    "endDmSentAtMs": null,
+    "releaseDecisionAtMs": null,
+    "releaseDecisionBy": null
+  },
+  "launchIdeas": [],
+  "launchAlertSubscribersByDiscordId": {},
+  "updatedAtMs": 1797613941273
+}
