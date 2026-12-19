@@ -1,23 +1,21 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowDownUp,
   Bot,
   Crown,
-  Dices,
   Eye,
   Filter,
   History,
   Palette,
   Plus,
   ShieldCheck,
-  Swords,
   Trophy,
 } from 'lucide-react';
 import type { DiceColor, DiceDuelMode, DiceRoom } from '../types';
 import { formatGems } from '../data/mockData';
 import { playClick } from '../lib/soundFx';
 import { isBotMatch } from '../lib/testBot';
-import { ColorDiceCardArt, DiceCardArt } from './CoinChip';
+import { ColorDiceCardArt } from './CoinChip';
 import { AvatarImage, GemIcon, PetThumbnail } from './Icons';
 
 interface DiceDuelsViewProps {
@@ -53,7 +51,6 @@ export function DiceDuelsView({
   canCallBot = false,
   isCallingBot = false,
   avatars,
-  initialModeFilter = 'all',
   onCreateRoom,
   onCallBot,
   onJoinRoom,
@@ -63,20 +60,16 @@ export function DiceDuelsView({
   onOpenFairness,
 }: DiceDuelsViewProps) {
   const [tab, setTab] = useState<'active' | 'history' | 'top-wins'>('active');
-  const [modeFilter, setModeFilter] = useState<'all' | DiceDuelMode>(initialModeFilter);
   const [waitingOnly, setWaitingOnly] = useState(false);
   const [sortDesc, setSortDesc] = useState(true);
 
-  useEffect(() => {
-    setModeFilter(initialModeFilter);
-  }, [initialModeFilter]);
+  const colorRooms = useMemo(
+    () => rooms.filter((r) => (r.mode || 'color') === 'color'),
+    [rooms]
+  );
 
   const displayedRooms = useMemo(() => {
-    let list = [...rooms];
-
-    if (modeFilter !== 'all') {
-      list = list.filter((r) => (r.mode || 'classic') === modeFilter);
-    }
+    let list = [...colorRooms];
 
     if (tab === 'active') {
       list = list.filter((r) => r.status !== 'completed');
@@ -92,7 +85,7 @@ export function DiceDuelsView({
 
     list.sort((a, b) => (sortDesc ? b.totalValue - a.totalValue : a.totalValue - b.totalValue));
     return list;
-  }, [rooms, tab, modeFilter, waitingOnly, sortDesc]);
+  }, [colorRooms, tab, waitingOnly, sortDesc]);
 
   const openRooms = useMemo(
     () => displayedRooms.filter((r) => r.status !== 'completed'),
@@ -101,15 +94,13 @@ export function DiceDuelsView({
   const recentRooms = useMemo(
     () =>
       tab === 'active'
-        ? rooms
-            .filter((r) => r.status === 'completed' && (modeFilter === 'all' || (r.mode || 'classic') === modeFilter))
-            .slice(0, 10)
+        ? colorRooms.filter((r) => r.status === 'completed').slice(0, 10)
         : displayedRooms,
-    [rooms, displayedRooms, tab, modeFilter]
+    [colorRooms, displayedRooms, tab]
   );
 
-  const activeRoomsCount = rooms.filter((r) => r.status !== 'completed').length;
-  const totalActiveValue = rooms
+  const activeRoomsCount = colorRooms.filter((r) => r.status !== 'completed').length;
+  const totalActiveValue = colorRooms
     .filter((r) => r.status !== 'completed')
     .reduce((acc, r) => acc + r.totalValue, 0);
 
@@ -197,7 +188,7 @@ export function DiceDuelsView({
                     <span
                       key={`lc-${c}`}
                       title={c}
-                      className={`w-2.5 h-2.5 rounded-full ${COLOR_DOT_BG[c]}`}
+                      className={`w-3 h-3 rounded-[3px] border border-white/25 shadow-sm ${COLOR_DOT_BG[c]}`}
                     />
                   ))}
                 </span>
@@ -281,23 +272,19 @@ export function DiceDuelsView({
       <section className="game-banner-emerald rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex items-center gap-4 min-w-0">
           <div className="group w-20 h-16 sm:w-24 sm:h-[72px] shrink-0 rounded-xl overflow-hidden border border-emerald-400/25 bg-[#04100b] shadow-lg flex items-center justify-center">
-            {modeFilter === 'color' ? <ColorDiceCardArt /> : <DiceCardArt />}
+            <ColorDiceCardArt />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h1 className="font-display text-xl sm:text-2xl font-extrabold text-white tracking-tight">
-                {modeFilter === 'color'
-                  ? 'Color Dice'
-                  : modeFilter === 'classic'
-                    ? 'Dice Duels'
-                    : 'Dice Duels & Color Dice'}
+                Color Dice
               </h1>
               <span className="text-[11px] font-semibold text-emerald-300/90">
                 100% PvP · 5% Tax
               </span>
             </div>
             <p className="text-xs text-slate-300/85 mt-0.5">
-              Pick your colors or roll classic high-sum with PS99 Pets &amp; Gems. Matches auto-roll live.
+              Pick 2 colors — 4 glossy solid-color dice auto-roll! Most color hits wins (5% tax).
             </p>
           </div>
         </div>
@@ -323,7 +310,7 @@ export function DiceDuelsView({
               disabled={isCallingBot}
               onClick={() => {
                 playClick();
-                onCallBot(modeFilter === 'color' ? 'color' : 'classic');
+                onCallBot('color');
               }}
               className="btn-surface !border-amber-400/45 !text-amber-200 hover:!bg-amber-500/15 inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide px-4 py-2.5 rounded-xl cursor-pointer whitespace-nowrap disabled:opacity-60"
             >
@@ -334,26 +321,15 @@ export function DiceDuelsView({
 
           <button
             type="button"
+            data-testid="create-color-dice-btn"
             onClick={() => {
               playClick();
-              onCreateRoom(modeFilter === 'color' ? 'color' : 'classic');
+              onCreateRoom('color');
             }}
             className="btn-crimson inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide px-5 py-2.5 rounded-xl cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
-            <span>Create</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              playClick();
-              onCreateRoom(modeFilter === 'color' ? 'classic' : 'color');
-            }}
-            className="btn-surface inline-flex items-center gap-1.5 !border-purple-500/40 !text-purple-200 text-xs font-bold px-3.5 py-2.5 rounded-xl cursor-pointer whitespace-nowrap"
-          >
-            <Palette className="w-4 h-4 text-purple-400" />
-            <span>{modeFilter === 'color' ? 'Create Classic' : 'Create Color'}</span>
+            <span>Create Color Dice</span>
           </button>
         </div>
       </section>
@@ -361,33 +337,6 @@ export function DiceDuelsView({
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center bg-[#131c20] border border-[#24343c] rounded-xl p-1 text-xs font-semibold">
-            {(
-              [
-                { id: 'all', label: 'All Modes' },
-                { id: 'classic', label: 'Classic' },
-                { id: 'color', label: 'Color Dice' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => {
-                  playClick();
-                  setModeFilter(opt.id);
-                }}
-                className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                  modeFilter === opt.id
-                    ? opt.id === 'color'
-                      ? 'bg-purple-500/20 text-purple-300'
-                      : 'bg-rose-500/20 text-rose-300'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
 
           <button
             type="button"
@@ -466,10 +415,10 @@ export function DiceDuelsView({
 
           {openRooms.length === 0 ? (
             <div className="vault-card rounded-2xl p-8 text-center space-y-2">
-              <Swords className="w-7 h-7 text-slate-600 mx-auto" />
-              <p className="text-sm font-bold text-white">No open games</p>
+              <Palette className="w-7 h-7 text-purple-400/70 mx-auto" />
+              <p className="text-sm font-bold text-white">No open Color Dice games</p>
               <p className="text-xs text-slate-400">
-                Create a game and wait for another player to match your wager.
+                Create a Color Dice match and pick 2 colors — 4 glossy solid-color dice auto-roll live.
               </p>
             </div>
           ) : (

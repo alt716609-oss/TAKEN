@@ -7,7 +7,6 @@ import {
   Contrast,
   Coins,
   Crown,
-  Dices,
   Flame,
   Gamepad2,
   Gift,
@@ -16,10 +15,10 @@ import {
   LogIn,
   LogOut,
   MessageSquare,
-  Palette,
   Send,
   Settings,
   ShieldCheck,
+  Snowflake,
   Tag,
   Trees,
   Trophy,
@@ -42,9 +41,9 @@ import { playClick } from '../lib/soundFx';
 import {
   GAME_COINFLIP_IMG,
   GAME_COLOR_DICE_IMG,
-  GAME_DICE_IMG,
   GAME_JACKPOT_IMG,
 } from '../data/mediaAssets';
+import { UpgraderCardArt } from './CoinChip';
 import { AvatarImage, GemIcon, PS99FlipLogo } from './Icons';
 
 interface NavbarProps {
@@ -401,7 +400,7 @@ export function Navbar({
               }}
               aria-expanded={gamesOpen}
               className={`inline-flex items-center gap-1 sm:gap-2 px-2 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap btn-surface ${
-                gamesOpen || activePage === 'dice-duels' || activePage === 'coinflip' || activePage === 'jackpot'
+                gamesOpen || activePage === 'dice-duels' || activePage === 'coinflip' || activePage === 'jackpot' || activePage === 'upgrader'
                   ? '!border-sky-400/50 !text-white'
                   : 'text-slate-200'
               }`}
@@ -488,24 +487,20 @@ export function Navbar({
 
                 <button
                   type="button"
+                  data-testid="nav-game-upgrader"
                   onClick={() => {
                     playClick();
                     setGamesOpen(false);
-                    onNavigate('dice-duels', 'classic');
+                    onNavigate('upgrader');
                   }}
                   className="group rounded-xl bg-[#0b261a] hover:bg-[#103624] border border-emerald-500/20 hover:border-emerald-400/50 p-2.5 text-left transition-all cursor-pointer flex items-center gap-3"
                 >
                   <div className="w-12 h-11 rounded-lg bg-[#05120c] overflow-hidden shrink-0 flex items-center justify-center">
-                    <img
-                      src={GAME_DICE_IMG}
-                      alt="Dice Duels"
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover group-hover:scale-110 transition-transform"
-                    />
+                    <UpgraderCardArt />
                   </div>
                   <div className="min-w-0">
-                    <p className="text-xs font-extrabold text-white truncate">Dice Duels</p>
-                    <p className="text-[11px] text-slate-300/80 truncate">Classic 1v1 roll</p>
+                    <p className="text-xs font-extrabold text-white truncate">Upgrader</p>
+                    <p className="text-[11px] text-slate-300/80 truncate">Upgrade your loot</p>
                   </div>
                 </button>
               </div>
@@ -927,42 +922,85 @@ export function Navbar({
         <div
           aria-hidden="true"
           data-testid="christmas-lights-bar"
-          className="relative h-7 w-full overflow-hidden pointer-events-none select-none bg-[var(--header-top-bg)]/90 border-t border-white/[0.05]"
+          className="relative h-8 w-full overflow-hidden pointer-events-none select-none bg-[var(--header-top-bg)]/95 border-t border-sky-200/15"
         >
-          {/* Frosted snowcap top lip */}
+          {/* Festive candy-cane top micro-stripe */}
           <div
-            className="absolute inset-x-0 top-0 h-1.5 opacity-90"
+            className="absolute inset-x-0 top-0 h-[3px] opacity-95"
             style={{
               background:
-                'linear-gradient(180deg, rgba(224,247,255,0.42) 0%, rgba(186,230,253,0.08) 65%, transparent 100%)',
+                'repeating-linear-gradient(135deg, #ef4444 0 8px, #f8fafc 8px 16px, #10b981 16px 24px, #f8fafc 24px 32px)',
+            }}
+          />
+          {/* Frosted snowcap glow lip */}
+          <div
+            className="absolute inset-x-0 top-[3px] h-2 opacity-90"
+            style={{
+              background:
+                'linear-gradient(180deg, rgba(224,247,255,0.45) 0%, rgba(186,230,253,0.08) 70%, transparent 100%)',
             }}
           />
           {/* Braided pine garland swoop */}
           <svg
-            viewBox="0 0 1200 26"
+            viewBox="0 0 1200 28"
             preserveAspectRatio="none"
-            className="absolute inset-x-0 top-0 w-full h-5"
+            className="absolute inset-x-0 top-[3px] w-full h-6"
           >
             <path
-              d="M0,4 Q75,22 150,4 T300,4 T450,4 T600,4 T750,4 T900,4 T1050,4 T1200,4"
+              d="M0,4 Q75,23 150,4 T300,4 T450,4 T600,4 T750,4 T900,4 T1050,4 T1200,4"
               fill="none"
               stroke="#0c3b28"
-              strokeWidth="5"
+              strokeWidth="5.5"
               strokeLinecap="round"
             />
             <path
-              d="M0,4 Q75,22 150,4 T300,4 T450,4 T600,4 T750,4 T900,4 T1050,4 T1200,4"
+              d="M0,4 Q75,23 150,4 T300,4 T450,4 T600,4 T750,4 T900,4 T1050,4 T1200,4"
+              fill="none"
+              stroke="#14532d"
+              strokeWidth="2.4"
+              strokeDasharray="4 5"
+              strokeLinecap="round"
+            />
+            <path
+              d="M0,4 Q75,23 150,4 T300,4 T450,4 T600,4 T750,4 T900,4 T1050,4 T1200,4"
               fill="none"
               stroke="#1e293b"
-              strokeWidth="1.6"
+              strokeWidth="1.2"
             />
           </svg>
-          {/* Glass fairy bulbs with downward specular glow */}
-          <div className="relative flex items-start justify-around px-1 w-full">
+          {/* Alternating fairy bulbs, mini baubles & snowflakes */}
+          <div className="relative flex items-start justify-around px-1 pt-[2px] w-full">
             {Array.from({ length: 30 }).map((_, idx) => {
               const colors = ['#f43f5e', '#34d399', '#facc15', '#38bdf8', '#fb7185', '#e0f2fe'];
               const c = colors[idx % colors.length];
-              const drop = idx % 2 === 0 ? 'mt-2.5' : 'mt-1';
+              const isFlake = idx % 6 === 3;
+              const isBauble = idx % 6 === 0;
+              const drop = idx % 2 === 0 ? 'mt-3' : 'mt-1.5';
+              if (isFlake) {
+                return (
+                  <div key={idx} className={`flex flex-col items-center ${drop}`}>
+                    <Snowflake
+                      className="w-3.5 h-3.5 text-sky-100 animate-bulb-twinkle drop-shadow-[0_0_6px_rgba(186,230,253,0.9)]"
+                      style={{ animationDelay: `${(idx % 5) * 0.35}s` }}
+                    />
+                  </div>
+                );
+              }
+              if (isBauble) {
+                const baubleColor = idx % 12 === 0 ? '#ef4444' : '#f59e0b';
+                return (
+                  <div key={idx} className={`flex flex-col items-center ${drop}`}>
+                    <span className="w-1.5 h-1 rounded-t-[1px] bg-amber-300/90" />
+                    <span
+                      className="w-3 h-3 rounded-full border border-white/30"
+                      style={{
+                        background: `radial-gradient(circle at 32% 28%, #ffffff 0%, ${baubleColor} 45%, #111827 120%)`,
+                        boxShadow: `0 2px 10px 1px ${baubleColor}`,
+                      }}
+                    />
+                  </div>
+                );
+              }
               return (
                 <div key={idx} className={`flex flex-col items-center ${drop}`}>
                   <span className="w-1.5 h-1.5 rounded-t-[2px] bg-emerald-950 border border-slate-700/70" />

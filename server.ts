@@ -83,6 +83,8 @@ import {
   listDiscordTransactions,
   listPromoCodesServer,
   listPublicTipRecipients,
+  listRecentUpgraderRollsServer,
+  playUpgraderServer,
   listRobloxTransactions,
   listTradesForDiscord,
   listTradesForRoblox,
@@ -3598,7 +3600,7 @@ app.post('/api/arena/duels/create', async (req, res) => {
       pets: Array.isArray(req.body?.pets) ? req.body.pets : [],
       gemAmount: Number(req.body?.gemAmount || 0),
       firstTo: req.body?.firstTo === 5 ? 5 : 3,
-      duelMode: req.body?.duelMode === 'color' ? 'color' : 'classic',
+      duelMode: req.body?.duelMode === 'classic' ? 'classic' : 'color',
       diceColors: Array.isArray(req.body?.diceColors) && req.body.diceColors.length === 2
         ? req.body.diceColors
         : ['Red', 'Green'],
@@ -3761,6 +3763,36 @@ app.post('/api/arena/jackpot/:id/finalize', async (req, res) => {
   }
   const round = finalizeJackpotRoundServer(String(req.params.id));
   res.json({ ok: true, round, user: findStoredUserByUid(caller.uid) });
+});
+
+app.get('/api/arena/upgrader/recent', (_req, res) => {
+  res.json({ ok: true, rolls: listRecentUpgraderRollsServer(25) });
+});
+
+app.post('/api/arena/upgrader/roll', async (req, res) => {
+  const caller = await resolveActiveCaller(req);
+  if (!caller) {
+    res.status(401).json({ error: 'Sign in first to play Upgrader.' });
+    return;
+  }
+  try {
+    const result = playUpgraderServer(caller.uid, {
+      stakePets: Array.isArray(req.body?.stakePets) ? req.body.stakePets : [],
+      stakeGems: Number(req.body?.stakeGems || 0),
+      targetPets: Array.isArray(req.body?.targetPets) ? req.body.targetPets : [],
+      targetGems: Number(req.body?.targetGems || 0),
+      direction: req.body?.direction === 'over' ? 'over' : 'under',
+      clientSeed: typeof req.body?.clientSeed === 'string' ? req.body.clientSeed : undefined,
+    });
+    res.json({
+      ok: true,
+      result,
+      recent: listRecentUpgraderRollsServer(25),
+      user: findStoredUserByUid(caller.uid),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to execute upgrade.' });
+  }
 });
 
 app.post('/api/arena/promo/redeem', async (req, res) => {

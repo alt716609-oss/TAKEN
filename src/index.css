@@ -732,6 +732,30 @@
   --prism-line: linear-gradient(90deg, #ef4444, #22c55e, #facc15, #38bdf8);
 }
 
+:root[data-season="christmas"] .game-card-emerald::before,
+:root[data-season="christmas"] .game-banner-emerald::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 6px;
+  pointer-events: none;
+  z-index: 20;
+  background:
+    radial-gradient(18px 8px at 12% 0%, rgba(240, 249, 255, 0.92) 55%, transparent 100%),
+    radial-gradient(24px 9px at 36% 0%, rgba(255, 255, 255, 0.88) 55%, transparent 100%),
+    radial-gradient(20px 8px at 64% 0%, rgba(224, 242, 254, 0.9) 55%, transparent 100%),
+    radial-gradient(22px 9px at 88% 0%, rgba(240, 249, 255, 0.9) 55%, transparent 100%),
+    linear-gradient(180deg, rgba(240, 249, 255, 0.42) 0%, transparent 100%);
+  opacity: 0.92;
+}
+
+:root[data-season="christmas"] .vault-card {
+  box-shadow:
+    0 16px 36px -18px rgba(0, 0, 0, 0.9),
+    inset 0 2px 0 rgba(224, 247, 255, 0.3),
+    inset 0 8px 18px -14px rgba(186, 230, 253, 0.38);
+}
+
 :root[data-season="autumn"] {
   --vault-canvas: #160f0b;
   --vault-surface: #211711;

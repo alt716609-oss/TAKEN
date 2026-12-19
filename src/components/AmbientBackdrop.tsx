@@ -169,8 +169,8 @@ export function AmbientBackdrop() {
     const count =
       season === 'christmas'
         ? mobile
-          ? 44
-          : 92
+          ? 72
+          : 152
         : season === 'autumn'
           ? mobile
             ? 24
@@ -180,38 +180,50 @@ export function AmbientBackdrop() {
             : 60;
 
     const particles: AmbientParticle[] = Array.from({ length: count }, (_, idx) => {
-      const depth = 0.55 + Math.random() * 0.9;
+      const depth = 0.5 + Math.random() * 1.0;
       return {
         x: Math.random() * width,
         y: Math.random() * height,
-        vx: (Math.random() - 0.5) * (season === 'autumn' ? 0.85 : 0.42) * depth,
+        vx: (Math.random() - 0.5) * (season === 'autumn' ? 0.85 : season === 'christmas' ? 0.52 : 0.42) * depth,
         vy:
           season === 'halloween'
             ? -(0.4 + Math.random() * 0.9) * depth
             : season === 'autumn'
               ? (0.55 + Math.random() * 0.85) * depth
-              : (0.45 + Math.random() * 0.95) * depth,
+              : (0.48 + Math.random() * 1.08) * depth,
         size:
           season === 'autumn'
             ? (idx % 4 === 0 ? 1.8 : 5.2 + Math.random() * 5.2) * depth
             : season === 'halloween'
               ? (1.6 + Math.random() * 3.1) * depth
-              : (idx % 7 === 0 ? 4.4 + Math.random() * 3.4 : 1.4 + Math.random() * 2.8) * depth,
+              : (idx % 5 === 0 ? 4.8 + Math.random() * 3.8 : 1.5 + Math.random() * 3.0) * depth,
         alpha:
           season === 'autumn'
             ? Math.min(0.88, (0.38 + Math.random() * 0.42) * depth)
-            : Math.min(0.85, (0.24 + Math.random() * 0.44) * depth),
+            : season === 'christmas'
+              ? Math.min(0.92, (0.32 + Math.random() * 0.48) * depth)
+              : Math.min(0.85, (0.24 + Math.random() * 0.44) * depth),
         swayOffset: Math.random() * Math.PI * 2,
-        swayAmp: season === 'autumn' ? 0.72 * depth : 0.28 * depth,
+        swayAmp: season === 'autumn' ? 0.72 * depth : season === 'christmas' ? 0.42 * depth : 0.28 * depth,
         rot: Math.random() * Math.PI * 2,
-        vrot: (Math.random() - 0.5) * (season === 'autumn' ? 0.045 : 0.02),
+        vrot: (Math.random() - 0.5) * (season === 'autumn' ? 0.045 : 0.025),
         flip: Math.random() * Math.PI * 2,
         vflip: 0.015 + Math.random() * 0.025,
         depth,
         colorIdx: idx,
-        kind: idx % 7 === 0 ? 1 : idx % 4 === 0 ? 2 : 0,
+        kind: season === 'christmas' ? (idx % 5 === 0 ? 1 : idx % 4 === 0 ? 2 : 0) : idx % 7 === 0 ? 1 : idx % 4 === 0 ? 2 : 0,
       };
     });
+
+    const stars =
+      season === 'christmas'
+        ? Array.from({ length: mobile ? 18 : 34 }, () => ({
+            x: Math.random() * width,
+            y: Math.random() * (height * 0.6),
+            r: 0.8 + Math.random() * 1.4,
+            phase: Math.random() * Math.PI * 2,
+          }))
+        : [];
 
     const bats: BatEntity[] =
       season === 'halloween'
@@ -232,6 +244,17 @@ export function AmbientBackdrop() {
 
       ctx.clearRect(0, 0, width, height);
       const t = now * 0.0012;
+
+      // Subtle twinkling winter starlight across upper sky in Christmas mode
+      if (season === 'christmas') {
+        for (const s of stars) {
+          const twinkle = 0.2 + 0.55 * (0.5 + 0.5 * Math.sin(t * 2.4 + s.phase));
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(224, 247, 255, ${twinkle})`;
+          ctx.fill();
+        }
+      }
 
       // Subtle haunted bats gliding across top sky in Halloween mode
       if (season === 'halloween') {
@@ -280,22 +303,20 @@ export function AmbientBackdrop() {
             drawCrystalFlake(ctx, p.size);
             ctx.restore();
           } else {
-            // Crisp snow orb with subtle icy halo for foreground flakes
+            // Crisp snow orb with lightweight icy halo for foreground flakes
+            if (p.depth > 1.15) {
+              ctx.beginPath();
+              ctx.arc(p.x, p.y, p.size * 2.1, 0, Math.PI * 2);
+              ctx.fillStyle = `rgba(186, 230, 253, ${p.alpha * 0.22})`;
+              ctx.fill();
+            }
             ctx.beginPath();
             ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-            if (p.depth > 1.15) {
-              ctx.fillStyle = `rgba(224, 242, 254, ${p.alpha * 0.85})`;
-              ctx.shadowColor = 'rgba(186, 230, 253, 0.7)';
-              ctx.shadowBlur = 7;
-            } else {
-              ctx.shadowBlur = 0;
-              ctx.fillStyle =
-                p.colorIdx % 3 === 0
-                  ? `rgba(186, 230, 253, ${p.alpha})`
-                  : `rgba(255, 255, 255, ${p.alpha})`;
-            }
+            ctx.fillStyle =
+              p.colorIdx % 3 === 0
+                ? `rgba(186, 230, 253, ${p.alpha})`
+                : `rgba(255, 255, 255, ${p.alpha})`;
             ctx.fill();
-            ctx.shadowBlur = 0;
           }
         } else if (season === 'autumn') {
           if (p.kind === 2) {
@@ -354,28 +375,35 @@ export function AmbientBackdrop() {
       aria-hidden="true"
       className="pointer-events-none fixed inset-0 overflow-hidden z-0 transition-opacity duration-500"
     >
-      {/* Christmas: Northern Aurora Borealis + frosted corners */}
+      {/* Christmas: Vivid Northern Aurora Borealis + frosted corners */}
       {season === 'christmas' && (
         <>
           <div
-            className="absolute -top-36 left-[-10%] w-[780px] h-[360px] rounded-full blur-[90px] animate-aurora"
+            className="absolute -top-36 left-[-8%] w-[860px] h-[390px] rounded-full blur-[88px] animate-aurora"
             style={{
               background:
-                'linear-gradient(105deg, rgba(16,185,129,0.28) 0%, rgba(56,189,248,0.24) 48%, rgba(244,63,94,0.12) 100%)',
+                'linear-gradient(105deg, rgba(16,185,129,0.38) 0%, rgba(56,189,248,0.34) 48%, rgba(244,63,94,0.16) 100%)',
             }}
           />
           <div
-            className="absolute top-1/4 -right-32 w-[560px] h-[440px] rounded-full opacity-35 blur-[85px]"
+            className="absolute -top-24 right-[-10%] w-[640px] h-[320px] rounded-full blur-[92px] opacity-40"
             style={{
               background:
-                'radial-gradient(circle, rgba(125,211,252,0.22) 0%, rgba(9,19,26,0) 72%)',
+                'linear-gradient(240deg, rgba(186,230,253,0.3) 0%, rgba(16,185,129,0.22) 55%, rgba(9,19,26,0) 100%)',
             }}
           />
           <div
-            className="absolute -bottom-32 left-1/4 w-[680px] h-[320px] rounded-full opacity-35 blur-[80px]"
+            className="absolute top-1/4 -right-32 w-[560px] h-[440px] rounded-full opacity-40 blur-[85px]"
             style={{
               background:
-                'radial-gradient(circle, rgba(16,185,129,0.20) 0%, rgba(9,19,26,0) 72%)',
+                'radial-gradient(circle, rgba(186,230,253,0.26) 0%, rgba(9,19,26,0) 72%)',
+            }}
+          />
+          <div
+            className="absolute -bottom-32 left-1/4 w-[680px] h-[320px] rounded-full opacity-40 blur-[80px]"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(16,185,129,0.24) 0%, rgba(9,19,26,0) 72%)',
             }}
           />
         </>

@@ -232,3 +232,128 @@ export function JackpotCardArt({ className = '' }: { className?: string }) {
     </div>
   );
 }
+
+/**
+ * Custom machined 3D multiplier dial artwork for the Upgrader card.
+ */
+export function UpgraderCardArt({ className = '' }: { className?: string }) {
+  return (
+    <div className={`w-full h-full overflow-hidden relative select-none flex items-center justify-center ${className}`}>
+      {/* Radial emerald spotlight matching sibling game cards */}
+      <div
+        aria-hidden="true"
+        className="absolute inset-0"
+        style={{
+          background:
+            'radial-gradient(ellipse 78% 72% at 50% 42%, rgba(16, 185, 129, 0.38) 0%, rgba(5, 32, 22, 0.92) 56%, rgba(4, 15, 11, 1) 100%)',
+        }}
+      />
+      {/* Subtle rotating starburst rays */}
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 opacity-20"
+        style={{
+          background:
+            'repeating-conic-gradient(from 0deg at 50% 44%, rgba(52, 211, 153, 0.25) 0deg 8deg, transparent 8deg 24deg)',
+        }}
+      />
+
+      {/* Precision machined Upgrader Dial */}
+      <svg
+        viewBox="0 0 180 180"
+        className="relative w-[142px] h-[142px] -mt-5 drop-shadow-[0_14px_24px_rgba(0,0,0,0.75)] transition-transform duration-300 ease-out group-hover:scale-110 group-hover:rotate-[8deg]"
+      >
+        <defs>
+          <linearGradient id="upg-ring-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#34d399" />
+            <stop offset="50%" stopColor="#38bdf8" />
+            <stop offset="100%" stopColor="#facc15" />
+          </linearGradient>
+          <linearGradient id="upg-bezel-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stopColor="#334155" />
+            <stop offset="50%" stopColor="#0f172a" />
+            <stop offset="100%" stopColor="#1e293b" />
+          </linearGradient>
+          <radialGradient id="upg-core-grad" cx="50%" cy="35%" r="65%">
+            <stop offset="0%" stopColor="#132a24" />
+            <stop offset="100%" stopColor="#050b0e" />
+          </radialGradient>
+        </defs>
+
+        {/* Outer metallic bezel */}
+        <circle cx="90" cy="90" r="72" fill="url(#upg-bezel-grad)" stroke="rgba(255,255,255,0.2)" strokeWidth="2" />
+        {/* Recessed dial track */}
+        <circle cx="90" cy="90" r="61" fill="url(#upg-core-grad)" stroke="rgba(255,255,255,0.08)" strokeWidth="1.5" />
+        {/* Base track ring */}
+        <circle cx="90" cy="90" r="54" fill="none" stroke="rgba(148,163,184,0.16)" strokeWidth="10" />
+        {/* Glowing Win Arc (~44% = 158deg) */}
+        <circle
+          cx="90"
+          cy="90"
+          r="54"
+          fill="none"
+          stroke="url(#upg-ring-grad)"
+          strokeWidth="10"
+          strokeLinecap="round"
+          strokeDasharray="149 340"
+          transform="rotate(-90 90 90)"
+        />
+        {/* Crisp radial tick marks */}
+        {Array.from({ length: 24 }, (_, idx) => {
+          const angle = idx * 15;
+          const isMajor = idx % 6 === 0;
+          return (
+            <line
+              key={idx}
+              x1="90"
+              y1={isMajor ? 24 : 27}
+              x2="90"
+              y2="32"
+              stroke={isMajor ? 'rgba(255,255,255,0.75)' : 'rgba(148,163,184,0.35)'}
+              strokeWidth={isMajor ? '2' : '1.2'}
+              strokeLinecap="round"
+              transform={`rotate(${angle} 90 90)`}
+            />
+          );
+        })}
+
+        {/* Floating upward upgrade chevron emblem */}
+        <path
+          d="M90 61 L108 81 H98 L90 72 L82 81 H72 Z"
+          fill="#34d399"
+          opacity="0.95"
+        />
+        <text
+          x="90"
+          y="108"
+          textAnchor="middle"
+          fontFamily="var(--font-display), system-ui, sans-serif"
+          fontWeight="900"
+          fontSize="24"
+          fill="#ffffff"
+          letterSpacing="-0.5"
+        >
+          2.00x
+        </text>
+        <text
+          x="90"
+          y="122"
+          textAnchor="middle"
+          fontFamily="var(--font-mono), monospace"
+          fontWeight="700"
+          fontSize="9"
+          fill="#6ee7b7"
+          letterSpacing="1.4"
+        >
+          UPGRADE
+        </text>
+
+        {/* Precision gold/white pointer needle at 12 o'clock */}
+        <g transform="rotate(-14 90 90)">
+          <polygon points="90,8 82,25 98,25" fill="#facc15" stroke="#ffffff" strokeWidth="1.2" strokeLinejoin="round" />
+        </g>
+      </svg>
+    </div>
+  );
+}
+

@@ -1099,11 +1099,10 @@ export function OwnerPanelView({
 
             <form onSubmit={handlePostTestBotSubmit} className="space-y-4">
               {/* Game Type Selector */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 {(
                   [
                     { id: 'coinflip', label: 'Coinflip', icon: Coins },
-                    { id: 'classic-dice', label: 'Classic Dice', icon: Dices },
                     { id: 'color-dice', label: 'Color Dice', icon: Palette },
                     { id: 'jackpot', label: 'Jackpot Vault', icon: Sparkles },
                   ] as const

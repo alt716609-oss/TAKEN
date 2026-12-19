@@ -12,6 +12,13 @@ import {
   rollForcedDuelRound,
 } from '../src/lib/arenaMath.ts';
 import {
+  UPGRADER_MAX_TARGET_PETS,
+  computeRollFromSeedHex,
+  computeUpgraderOdds,
+  evaluateUpgraderOutcome,
+  type UpgraderDirection,
+} from '../src/lib/upgraderMath.ts';
+import {
   buildTestBotCoinflipPayload,
   buildTestBotDicePayload,
   buildTestBotJackpotEntry,
@@ -59,6 +66,7 @@ import type {
   SiteConfig,
   TaxTreasuryHistoryItem,
   TaxTreasuryState,
+  UpgraderRollRecord,
 } from '../src/types.ts';
 
 export interface StoredPetItem {
@@ -350,6 +358,8 @@ interface DiscordStoreData {
   rooms: DiceRoom[];
   coinflips: CoinflipGame[];
   jackpots: JackpotRound[];
+  upgraderRolls?: UpgraderRollRecord[];
+  upgraderNoncesByUid?: Record<string, number>;
   promoCodes: Record<string, StoredPromoCode>;
   promoRedemptions: Record<string, number>;
   siteConfig: SiteConfig;
@@ -539,6 +549,8 @@ function createDefaultStore(): DiscordStoreData {
     rooms: [],
     coinflips: [],
     jackpots: [],
+    upgraderRolls: [],
+    upgraderNoncesByUid: {},
     promoCodes: {},
     promoRedemptions: {},
     siteConfig: { ...DEFAULT_SITE_CONFIG },
@@ -662,6 +674,11 @@ function normalizeStoreData(parsed: Partial<DiscordStoreData>): DiscordStoreData
     settledMatchIds: parsed.settledMatchIds || {},
     forcedDuelWinners: parsed.forcedDuelWinners || {},
     forcedJackpotWinners: parsed.forcedJackpotWinners || {},
+    upgraderRolls: Array.isArray(parsed.upgraderRolls) ? parsed.upgraderRolls : [],
+    upgraderNoncesByUid:
+      parsed.upgraderNoncesByUid && typeof parsed.upgraderNoncesByUid === 'object'
+        ? parsed.upgraderNoncesByUid
+        : {},
     chatMessages: Array.isArray(parsed.chatMessages) ? parsed.chatMessages : [],
     rainState: parsed.rainState
       ? {
@@ -3310,6 +3327,143 @@ export function cancelCoinflipServer(uid: string, gameId: string): void {
 
   store.coinflips.splice(idx, 1);
   persistStore();
+}
+
+export function listRecentUpgraderRollsServer(limit = 25): UpgraderRollRecord[] {
+  const store = getStore();
+  const list = Array.isArray(store.upgraderRolls) ? store.upgraderRolls : [];
+  return list.slice(0, Math.max(1, Math.min(50, limit)));
+}
+
+export function playUpgraderServer(
+  uid: string,
+  payload: {
+    stakePets: PetItem[];
+    stakeGems: number;
+    targetPets: PetItem[];
+    targetGems: number;
+    direction: UpgraderDirection;
+    clientSeed?: string;
+  }
+): UpgraderRollRecord {
+  const store = getStore();
+  const user = findStoredUserByUid(uid);
+  if (!user) throw new Error('Please sign in first.');
+  if (user.isBanned) throw new Error('Banned accounts cannot play Upgrader.');
+
+  const cleanStakePets = (Array.isArray(payload.stakePets) ? payload.stakePets : [])
+    .slice(0, 20)
+    .map(sanitizeStoredPet);
+  const stakeGems = Math.max(0, Math.round(Number(payload.stakeGems) || 0));
+  const stakeValue = Math.round(cleanStakePets.reduce((a, p) => a + p.value, 0) + stakeGems);
+  if (stakeValue <= 0) throw new Error('Add gems or pets to your stake.');
+
+  const cleanTargetPets = (Array.isArray(payload.targetPets) ? payload.targetPets : [])
+    .slice(0, UPGRADER_MAX_TARGET_PETS)
+    .map(sanitizeStoredPet);
+  const targetGems = Math.max(0, Math.round(Number(payload.targetGems) || 0));
+  const targetValue = Math.round(cleanTargetPets.reduce((a, p) => a + p.value, 0) + targetGems);
+
+  const direction: UpgraderDirection = payload.direction === 'over' ? 'over' : 'under';
+  const odds = computeUpgraderOdds(stakeValue, targetValue, direction);
+  if (!odds.valid) {
+    throw new Error(odds.reason || 'Invalid upgrade target.');
+  }
+
+  // Lock player's wagered Gems and Pets immediately
+  const { remainingInventory, remainingGems } = lockWagerFromUser(
+    user,
+    cleanStakePets,
+    stakeGems
+  );
+  updateStoredUserFields(user.uid, {
+    gems: remainingGems,
+    inventory: remainingInventory,
+  });
+
+  // 100% honest SHA-256 provably fair roll
+  const nonces = store.upgraderNoncesByUid || {};
+  const nonce = (Number(nonces[user.uid]) || 0) + 1;
+  nonces[user.uid] = nonce;
+  store.upgraderNoncesByUid = nonces;
+
+  const clientSeed = String(payload.clientSeed || `99flip-${user.robloxId || 'guest'}`)
+    .trim()
+    .slice(0, 64) || '99flip-default';
+  const serverSeed = crypto.randomBytes(32).toString('hex');
+  const serverSeedHash = crypto.createHash('sha256').update(serverSeed).digest('hex');
+  const outcomeDigest = crypto
+    .createHash('sha256')
+    .update(`${serverSeed}:${clientSeed}:${nonce}`)
+    .digest('hex');
+
+  const roll = computeRollFromSeedHex(outcomeDigest);
+  const won = evaluateUpgraderOutcome(roll, odds.winChance, direction);
+
+  const id = `upg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  const netWinProfit = Math.max(0, odds.targetValue - odds.stakeValue);
+
+  settleParticipantMatchStats(store, {
+    uid: user.uid,
+    won,
+    wagerValue: odds.stakeValue,
+    netWinAfterTax: netWinProfit,
+    wonGems: won ? targetGems : 0,
+    wonPets: won ? cleanTargetPets : [],
+    txId: `tx_${id}`,
+    txType: won ? 'upgrader_win' : 'upgrader_loss',
+    txDescription: `Upgrader ${won ? 'Win' : 'Loss'} · ${odds.multiplier.toFixed(2)}x (${odds.winChance.toFixed(2)}% · roll ${roll.toFixed(2)})`,
+  });
+
+  // Credit losing stake value into the Owner treasury history as Upgrader house profit
+  if (!won) {
+    const t = store.taxTreasury;
+    const addGems = stakeGems;
+    const addPets = cleanStakePets.map((p, idx) =>
+      sanitizeStoredPet({ ...p, id: `${p.id}-upg-${Date.now()}-${idx}` })
+    );
+    t.gems = Math.max(0, Math.round(t.gems + addGems));
+    t.pets = [...addPets, ...t.pets].slice(0, 100);
+    t.totalTaxGemsCollected = Math.max(0, Math.round(t.totalTaxGemsCollected + addGems));
+    t.totalTaxPetsCollected = Math.max(0, Math.round(t.totalTaxPetsCollected + addPets.length));
+    t.history = [
+      {
+        id: `tax_${id}`,
+        action: 'collect' as const,
+        summary: `Upgrader House Profit (+${formatGemsServer(addGems)} Gems, ${addPets.length} pet(s))`,
+        gemsDelta: addGems,
+        petsCount: addPets.length,
+        createdAtMs: Date.now(),
+      },
+      ...t.history,
+    ].slice(0, 20);
+  }
+
+  const record: UpgraderRollRecord = {
+    id,
+    uid: user.uid,
+    username: user.robloxUsername || user.displayName || 'Player',
+    avatarUrl: user.avatarUrl || '',
+    won,
+    roll,
+    winChance: odds.winChance,
+    multiplier: odds.multiplier,
+    direction,
+    winThreshold: odds.winThreshold,
+    stakeValue: odds.stakeValue,
+    targetValue: odds.targetValue,
+    targetGems,
+    targetPets: cleanTargetPets,
+    serverSeedHash,
+    serverSeed,
+    clientSeed,
+    nonce,
+    createdAtMs: Date.now(),
+  };
+
+  store.upgraderRolls = [record, ...(Array.isArray(store.upgraderRolls) ? store.upgraderRolls : [])].slice(0, 40);
+  persistStore();
+  return record;
 }
 
 export function joinJackpotServer(

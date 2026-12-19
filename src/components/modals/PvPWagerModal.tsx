@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Check, Crown, Dices, Loader2, Palette, Plus, Search } from 'lucide-react';
+import { AlertCircle, Check, Crown, Loader2, Plus, Search } from 'lucide-react';
 import type { CoinSide, DiceColor, DiceDuelMode, PetItem } from '../../types';
 import { formatGems } from '../../data/mockData';
 import { CoinChip, formatCoinSideLabel } from '../CoinChip';
@@ -55,7 +55,7 @@ export function PvPWagerModal({
   inventory,
   gemsAvailable,
   showMatchTarget = false,
-  initialDuelMode = 'classic',
+  initialDuelMode = 'color',
   duelModeForJoin,
   takenDiceColors = [],
   showSideSelector = false,
@@ -70,7 +70,6 @@ export function PvPWagerModal({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [gemInput, setGemInput] = useState<string>('0');
   const [firstTo, setFirstTo] = useState<3 | 5>(3);
-  const [duelMode, setDuelMode] = useState<DiceDuelMode>(initialDuelMode);
   const [diceColors, setDiceColors] = useState<[DiceColor, DiceColor]>(['Red', 'Green']);
   const [side, setSide] = useState<CoinSide>('Ruby');
   const [petSearch, setPetSearch] = useState('');
@@ -86,7 +85,6 @@ export function PvPWagerModal({
       return;
     }
     setSubmitError(null);
-    setDuelMode(duelModeForJoin || initialDuelMode || 'classic');
     if (takenDiceColors.length > 0) {
       setDiceColors(pickRemainingColors(takenDiceColors));
     } else {
@@ -101,7 +99,7 @@ export function PvPWagerModal({
   }, [open, requiredWager, gemsAvailable, initialDuelMode, duelModeForJoin]);
 
   const showColorPicker =
-    (showMatchTarget && duelMode === 'color') || duelModeForJoin === 'color';
+    showMatchTarget || duelModeForJoin === 'color';
 
   const handleToggleDiceColor = (color: DiceColor) => {
     if (takenDiceColors.includes(color)) return;
@@ -149,7 +147,7 @@ export function PvPWagerModal({
         pets: chosenPets,
         gemAmount: parsedGems,
         firstTo,
-        duelMode,
+        duelMode: 'color',
         diceColors,
         side: lockedSide || side,
         forceWin: Boolean(forceWin && isJoinMode && canForceWin),
@@ -189,39 +187,9 @@ export function PvPWagerModal({
           </div>
         )}
 
-        {/* Duel Type & Match Target (Creating Dice Duel) */}
+        {/* Match Target (Creating Color Dice Duel) */}
         {showMatchTarget && (
           <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-300">Duel Mode</span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setDuelMode('classic')}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
-                    duelMode === 'classic'
-                      ? 'bg-rose-500/15 border-rose-500 text-rose-300'
-                      : 'bg-[#080c14] border-slate-800 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <Dices className="w-3.5 h-3.5" />
-                  <span>Classic Dice</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDuelMode('color')}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
-                    duelMode === 'color'
-                      ? 'bg-purple-500/20 border-purple-500 text-purple-200'
-                      : 'bg-[#080c14] border-slate-800 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <Palette className="w-3.5 h-3.5" />
-                  <span>Color Dice</span>
-                </button>
-              </div>
-            </div>
-
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-300">Match Target</span>
               <div className="flex items-center gap-2">
@@ -244,7 +212,7 @@ export function PvPWagerModal({
           </div>
         )}
 
-        {/* Color Dice Duel Glowing Circular Color Picker */}
+        {/* Color Dice Solid Glossy Color Tile Picker */}
         {showColorPicker && (
           <div className="rounded-xl bg-[#0f1619] border border-[#24343c] p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -252,10 +220,10 @@ export function PvPWagerModal({
                 Pick 2 Colors
               </span>
               <span className="text-[11px] text-slate-400">
-                4 arena dice auto-roll · most color hits wins
+                4 glossy color cubes auto-roll · most color hits wins
               </span>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
               {DICE_COLORS.map((color) => {
                 const isTaken = takenDiceColors.includes(color);
                 const isSelected = diceColors.includes(color);
@@ -266,18 +234,18 @@ export function PvPWagerModal({
                     disabled={isTaken}
                     title={isTaken ? `${color} (taken)` : color}
                     onClick={() => handleToggleDiceColor(color)}
-                    className={`flex items-center gap-2 px-2.5 py-1.5 rounded-full border text-xs font-bold transition-all cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                    className={`flex flex-col items-center justify-center gap-1.5 p-2 rounded-xl border text-[11px] font-bold transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
                       isSelected
-                        ? `${CHIP_STYLES[color].active} ring-2 ring-white/25 scale-[1.03]`
+                        ? `${CHIP_STYLES[color].active} ring-2 ring-white/30 scale-[1.03]`
                         : 'bg-[#131c20] border-[#24343c] text-slate-400 hover:text-white hover:border-[#37515e]'
                     }`}
                   >
                     <span
-                      className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 shadow-md ${CHIP_STYLES[color].dot}`}
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border border-white/30 shadow-inner ${CHIP_STYLES[color].dot}`}
                     >
-                      {isSelected && <Check className="w-3 h-3 text-white drop-shadow" />}
+                      {isSelected && <Check className="w-3.5 h-3.5 text-white drop-shadow" />}
                     </span>
-                    <span className="pr-1">{color}</span>
+                    <span>{color}</span>
                   </button>
                 );
               })}

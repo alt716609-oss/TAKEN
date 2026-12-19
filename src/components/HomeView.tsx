@@ -30,7 +30,7 @@ import type {
 } from '../types';
 import { formatGems } from '../data/mockData';
 import { HERO_BANNER_IMG } from '../data/mediaAssets';
-import { CoinflipCardArt, ColorDiceCardArt, DiceCardArt, JackpotCardArt } from './CoinChip';
+import { CoinflipCardArt, ColorDiceCardArt, JackpotCardArt, UpgraderCardArt } from './CoinChip';
 import { computeLevelProgress, filterAndSortRapPets } from '../lib/arenaMath';
 import {
   checkGiveawayEligibility,
@@ -116,22 +116,14 @@ export function HomeView({
               ? 'text-purple-400'
               : 'text-sky-400';
 
-  const activeDuelsCount = rooms.filter((r) => r.status !== 'completed').length;
+  const activeDuelsCount = rooms.filter(
+    (r) => r.status !== 'completed' && (r.mode || 'color') === 'color'
+  ).length;
   const activeDuelsValue = rooms
-    .filter((r) => r.status !== 'completed')
+    .filter((r) => r.status !== 'completed' && (r.mode || 'color') === 'color')
     .reduce((acc, r) => acc + r.totalValue, 0);
-  const activeClassicDuelsCount = rooms.filter(
-    (r) => r.status !== 'completed' && (r.mode || 'classic') === 'classic'
-  ).length;
-  const activeClassicDuelsValue = rooms
-    .filter((r) => r.status !== 'completed' && (r.mode || 'classic') === 'classic')
-    .reduce((acc, r) => acc + r.totalValue, 0);
-  const activeColorDuelsCount = rooms.filter(
-    (r) => r.status !== 'completed' && (r.mode || 'classic') === 'color'
-  ).length;
-  const activeColorDuelsValue = rooms
-    .filter((r) => r.status !== 'completed' && (r.mode || 'classic') === 'color')
-    .reduce((acc, r) => acc + r.totalValue, 0);
+  const activeColorDuelsCount = activeDuelsCount;
+  const activeColorDuelsValue = activeDuelsValue;
 
   const activeFlipsCount = coinflips.filter((g) => g.status !== 'completed').length;
   const activeFlipsValue = coinflips
@@ -498,7 +490,7 @@ export function HomeView({
                   Welcome to 99flip
                 </h1>
                 <p className="text-xs text-slate-400 leading-relaxed max-w-sm">
-                  Battle real players in Color Dice, Classic Dice Duels, Heads vs Tails Coinflip, and Jackpot Vault with PS99 pets &amp; Gems.
+                  Battle real players in Color Dice, Coinflip, Jackpot Vault, and Upgrader with PS99 pets &amp; Gems.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
@@ -606,7 +598,7 @@ export function HomeView({
             </h2>
           </div>
           <span className="text-[11px] font-medium text-slate-400">
-            Color Dice · Coinflip · Jackpot · Dice Duels
+            Color Dice · Coinflip · Jackpot · Upgrader
           </span>
         </div>
 
@@ -700,15 +692,15 @@ export function HomeView({
 
           <button
             type="button"
-            data-testid="top-game-dice-duels"
+            data-testid="top-game-upgrader"
             onClick={() => {
               playClick();
-              onNavigate('dice-duels', 'classic');
+              onNavigate('upgrader');
             }}
             className="group game-card-emerald rounded-2xl h-[230px] sm:h-[248px] text-center cursor-pointer flex flex-col justify-end focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
           >
             <div className="absolute inset-0">
-              <DiceCardArt />
+              <UpgraderCardArt />
             </div>
             <div aria-hidden="true" className="pointer-events-none absolute inset-0 game-card-seasonal-tint" />
             <div
@@ -717,12 +709,10 @@ export function HomeView({
             />
             <div className="relative z-10 px-3 pb-4 pt-6 w-full">
               <h3 className="font-display text-lg font-extrabold uppercase tracking-tight text-white drop-shadow">
-                Dice Duels
+                Upgrader
               </h3>
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-300/90 mt-0.5 truncate">
-                {activeClassicDuelsCount > 0
-                  ? `${activeClassicDuelsCount} Live · ${formatGems(activeClassicDuelsValue)}`
-                  : 'Classic 1v1 Roll'}
+                Upgrade Your Loot
               </p>
             </div>
           </button>
@@ -752,7 +742,7 @@ export function HomeView({
                 {recentWins.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="py-8 px-4 text-center text-slate-400">
-                      No completed matches yet — start a Dice Duel or Coinflip to appear on the live feed.
+                      No completed matches yet — start a Color Dice match, Coinflip, or Upgrade to appear on the live feed.
                     </td>
                   </tr>
                 ) : (
@@ -892,7 +882,7 @@ export function HomeView({
               </span>
             </div>
             <p className="text-xs text-slate-400 leading-relaxed max-w-sm">
-              99flip is a 100% PvP Pet Simulator 99 arena for Dice Duels, Color Dice, Coinflip, and Jackpot Vault. Independently operated and not affiliated with BIG Games or Roblox Corporation.
+              99flip is a Pet Simulator 99 arena for Color Dice, Coinflip, Jackpot Vault, and Upgrader. Independently operated and not affiliated with BIG Games or Roblox Corporation.
             </p>
             <p className="text-[11px] text-slate-500">
               Tickets &amp; support: <span className="text-slate-300 font-medium">99flip Discord</span>
@@ -902,15 +892,6 @@ export function HomeView({
           <div className="space-y-2.5">
             <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-300">Games</h3>
             <ul className="space-y-1.5 text-xs text-slate-400">
-              <li>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('dice-duels', 'classic')}
-                  className="hover:text-white transition-colors cursor-pointer"
-                >
-                  Dice Duels
-                </button>
-              </li>
               <li>
                 <button
                   type="button"
@@ -936,6 +917,15 @@ export function HomeView({
                   className="hover:text-white transition-colors cursor-pointer"
                 >
                   Jackpot Vault
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('upgrader')}
+                  className="hover:text-white transition-colors cursor-pointer"
+                >
+                  Upgrader
                 </button>
               </li>
             </ul>

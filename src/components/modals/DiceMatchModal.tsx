@@ -43,11 +43,13 @@ export function DiceMatchModal({
   const [rolling, setRolling] = useState(false);
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [burstKey, setBurstKey] = useState(0);
+  const [roundBurstKey, setRoundBurstKey] = useState(0);
+  const lastBurstRoundRef = useRef<string>('');
   const celebratedRoomIdRef = useRef<string | null>(null);
   const advanceRef = useRef(onAdvanceAutoRound);
   advanceRef.current = onAdvanceAutoRound;
 
-  const isColorMode = (room?.mode || 'classic') === 'color';
+  const isColorMode = (room?.mode || 'color') === 'color';
   const canDriveAutoRoll = Boolean(
     room &&
       currentUid &&
@@ -77,8 +79,8 @@ export function DiceMatchModal({
 
     const isBotHosted = isBotUid(room.leftPlayer.uid);
     const isPrimaryRoller = currentUid === room.leftPlayer.uid || (isOwner && isBotHosted);
-    const preDelayMs = isPrimaryRoller ? 820 : 1700;
-    const animDurationMs = 680;
+    const preDelayMs = isPrimaryRoller ? 760 : 1650;
+    const animDurationMs = isColorMode ? 1050 : 760;
 
     let cancelled = false;
     let rollTimerId: number | undefined;
@@ -116,6 +118,20 @@ export function DiceMatchModal({
     canDriveAutoRoll,
     currentUid,
   ]);
+
+  // Trigger celebratory micro-burst on every Color Dice round that lands a color hit
+  useEffect(() => {
+    if (!open || !room || rolling || !isColorMode) return;
+    const lr = room.rounds[room.rounds.length - 1];
+    const lRoll = lr?.rolls[lr.rolls.length - 1];
+    if (!lr || !lRoll) return;
+    const roundSig = `${room.id}:${lr.roundNumber}:${lr.rolls.length}`;
+    if (lastBurstRoundRef.current === roundSig) return;
+    if ((lRoll.leftHits ?? 0) > 0 || (lRoll.rightHits ?? 0) > 0) {
+      lastBurstRoundRef.current = roundSig;
+      setRoundBurstKey((k) => k + 1);
+    }
+  }, [open, room, rolling, isColorMode]);
 
   // Play win/loss sound once when match completes while modal is open
   useEffect(() => {
@@ -224,23 +240,34 @@ export function DiceMatchModal({
             }`}
           >
             {isColorMode ? <Palette className="w-3.5 h-3.5" /> : <Dices className="w-3.5 h-3.5" />}
-            <span>{isColorMode ? '4-Dice Color Duel · Auto-Roll' : 'Classic Dice Duel · Auto-Roll'}</span>
+            <span>{isColorMode ? 'Color Dice · 4-Cube Auto-Roll' : 'Match Replay'}</span>
           </span>
         </div>
 
         {/* Center True 3D Dice Stage */}
-        <div className="pt-2 pb-1 flex flex-col items-center relative">
+        <div className="pt-4 pb-2 px-3 rounded-2xl border border-white/[0.06] flex flex-col items-center relative overflow-hidden bg-[radial-gradient(ellipse_70%_75%_at_50%_45%,rgba(168,85,247,0.18)_0%,rgba(16,185,129,0.1)_48%,rgba(8,13,20,0.85)_100%)]">
+          {/* Dynamic stage spotlight sweep while cubes tumble */}
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-0 transition-opacity duration-300 ${
+              rolling ? 'opacity-100' : 'opacity-40'
+            }`}
+            style={{
+              background:
+                'radial-gradient(circle at 50% 42%, rgba(255,255,255,0.14) 0%, rgba(168,85,247,0.12) 32%, transparent 66%)',
+            }}
+          />
           <ParticleBurst
-            triggerKey={room.status === 'completed' ? burstKey : 0}
-            palette="emerald"
-            count={26}
-            spread={160}
+            triggerKey={room.status === 'completed' ? burstKey : roundBurstKey}
+            palette={room.status === 'completed' ? 'emerald' : 'gold'}
+            count={room.status === 'completed' ? 30 : 16}
+            spread={room.status === 'completed' ? 180 : 120}
           />
           {isColorMode ? (
             <>
               <div
                 data-testid="color-dice-stage"
-                className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-4 justify-items-center"
+                className="relative z-10 grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-5 justify-items-center"
               >
                 {arenaColors.map((dieColor, idx) => {
                   const hit = latestRoll ? getColorDieHitLabel(dieColor) : undefined;
@@ -250,8 +277,8 @@ export function DiceMatchModal({
                       value={colorDieValues[idx]}
                       color={dieColor}
                       rolling={rolling}
-                      size={66}
-                      delayMs={idx * 75}
+                      size={76}
+                      delayMs={idx * 90}
                       label={latestRoll ? dieColor : undefined}
                       hitLabel={hit}
                       highlighted={Boolean(hit)}
@@ -261,14 +288,14 @@ export function DiceMatchModal({
                 })}
               </div>
               {latestRoll && (
-                <div className="flex items-center gap-6 mt-3 text-xs font-mono-num text-slate-400">
+                <div className="relative z-10 flex items-center gap-6 mt-3 text-xs font-mono-num text-slate-300">
                   <span>
                     {room.leftPlayer.username} Hits:{' '}
-                    <strong className="text-white">{latestRoll.leftHits ?? 0}/4</strong>
+                    <strong className="text-emerald-300">{latestRoll.leftHits ?? 0}/4</strong>
                   </span>
                   <span>
                     {room.rightPlayer?.username || 'Opponent'} Hits:{' '}
-                    <strong className="text-white">{latestRoll.rightHits ?? 0}/4</strong>
+                    <strong className="text-sky-300">{latestRoll.rightHits ?? 0}/4</strong>
                   </span>
                 </div>
               )}

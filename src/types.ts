@@ -3,6 +3,7 @@ export type ActivePage =
   | 'dice-duels'
   | 'coinflip'
   | 'jackpot'
+  | 'upgrader'
   | 'wager-race'
   | 'fairness'
   | 'rewards'
@@ -257,6 +258,8 @@ export interface TransactionRecord {
     | 'coinflip_loss'
     | 'jackpot_win'
     | 'jackpot_loss'
+    | 'upgrader_win'
+    | 'upgrader_loss'
     | 'promo'
     | 'owner_grant'
     | 'tip_sent'
@@ -469,3 +472,24 @@ export interface AutoBotConfig {
   secretPreview: string;
 }
 
+export interface UpgraderRollRecord {
+  id: string;
+  uid: string;
+  username: string;
+  avatarUrl?: string;
+  won: boolean;
+  roll: number; // 0.00..99.99
+  winChance: number; // 1.00..75.00
+  multiplier: number;
+  direction: 'under' | 'over';
+  winThreshold: number;
+  stakeValue: number;
+  targetValue: number;
+  targetGems: number;
+  targetPets: PetItem[];
+  serverSeedHash: string;
+  serverSeed: string;
+  clientSeed: string;
+  nonce: number;
+  createdAtMs: number;
+}

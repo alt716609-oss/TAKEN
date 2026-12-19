@@ -86,6 +86,7 @@ import { LaunchCountdownShowcase } from './components/LaunchCountdownShowcase';
 import { DiceDuelsView } from './components/DiceDuelsView';
 import { CoinflipView } from './components/CoinflipView';
 import { JackpotView } from './components/JackpotView';
+import { UpgraderView } from './components/UpgraderView';
 import {
   FairnessView,
   ProfileFullView,
@@ -269,7 +270,7 @@ const DEFAULT_TAX_TREASURY: TaxTreasuryState = {
 
 export default function App() {
   const [activePage, setActivePage] = useState<ActivePage>('home');
-  const [diceModeFilter, setDiceModeFilter] = useState<'all' | DiceDuelMode>('all');
+  const [diceModeFilter, setDiceModeFilter] = useState<'all' | DiceDuelMode>('color');
   const [user, setUser] = useState<UserProfile | null>(null);
   const [avatars, setAvatars] = useState<Record<number, string>>({});
   const [liveRapPets, setLiveRapPets] = useState<PetItem[]>([]);
@@ -2815,9 +2816,9 @@ export default function App() {
     }
   };
 
-  const handleNavigatePage = (page: ActivePage, duelMode?: DiceDuelMode) => {
+  const handleNavigatePage = (page: ActivePage, _duelMode?: DiceDuelMode) => {
     if (page === 'dice-duels') {
-      setDiceModeFilter(duelMode || 'all');
+      setDiceModeFilter('color');
     }
     if (page === 'profile') {
       setProfilePageTarget(user);
@@ -3142,14 +3143,12 @@ export default function App() {
               isCallingBot={isCallingBot}
               avatars={avatars}
               initialModeFilter={diceModeFilter}
-              onCreateRoom={(duelMode) =>
+              onCreateRoom={() =>
                 user
-                  ? setWagerModal({ mode: 'create-duel', duelMode })
+                  ? setWagerModal({ mode: 'create-duel', duelMode: 'color' })
                   : setAuthOpen(true)
               }
-              onCallBot={(mode) =>
-                handleCallStreamerBot(mode === 'color' ? 'color-dice' : 'classic-dice')
-              }
+              onCallBot={() => handleCallStreamerBot('color-dice')}
               onJoinRoom={(room) => handleOpenJoinDuel(room, false)}
               onForceWinRoom={(room) => handleOpenJoinDuel(room, true)}
               onCancelRoom={handleCancelDuel}
@@ -3202,6 +3201,21 @@ export default function App() {
                   : undefined
               }
               onFinalizeRound={handleFinalizeJackpot}
+              onCelebrate={triggerCelebration}
+            />
+          )}
+
+          {activePage === 'upgrader' && (
+            <UpgraderView
+              user={user}
+              inventory={inventory}
+              liveRapPets={liveRapPets}
+              avatars={avatars}
+              buildAuthHeaders={buildAuthHeaders}
+              onSyncUser={syncStoredUserIntoState}
+              onOpenAuth={() => setAuthOpen(true)}
+              onOpenDeposit={() => setDepositOpen(true)}
+              onOpenFairness={() => setActivePage('fairness')}
               onCelebrate={triggerCelebration}
             />
           )}
@@ -3495,11 +3509,9 @@ export default function App() {
         onClose={() => setWagerModal(null)}
         title={
           wagerModal?.mode === 'create-duel'
-            ? 'Create PvP Dice Duel'
+            ? 'Create Color Dice Duel'
             : wagerModal?.mode === 'join-duel'
-              ? wagerModal.room.mode === 'color'
-                ? 'Join Color Dice Duel'
-                : 'Join Classic Dice Duel'
+              ? 'Join Color Dice Duel'
               : wagerModal?.mode === 'create-coinflip'
                 ? 'Create PvP Coinflip'
                 : wagerModal?.mode === 'join-coinflip'
@@ -3515,7 +3527,7 @@ export default function App() {
         }
         submitLabel={
           wagerModal?.mode === 'create-duel'
-            ? 'Post Duel Room'
+            ? 'Post Color Dice'
             : wagerModal?.mode === 'join-duel'
               ? 'Join & Auto-Roll'
               : wagerModal?.mode === 'create-coinflip'
@@ -3527,8 +3539,8 @@ export default function App() {
         inventory={inventory}
         gemsAvailable={user?.gems || 0}
         showMatchTarget={wagerModal?.mode === 'create-duel'}
-        initialDuelMode={wagerModal?.mode === 'create-duel' ? wagerModal.duelMode : 'classic'}
-        duelModeForJoin={wagerModal?.mode === 'join-duel' ? (wagerModal.room.mode || 'classic') : undefined}
+        initialDuelMode="color"
+        duelModeForJoin={wagerModal?.mode === 'join-duel' ? 'color' : undefined}
         takenDiceColors={
           wagerModal?.mode === 'join-duel' && wagerModal.room.mode === 'color'
             ? wagerModal.room.leftPlayer.colors

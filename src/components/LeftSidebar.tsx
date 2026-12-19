@@ -2,12 +2,13 @@ import React from 'react';
 import {
   Coins,
   Crown,
-  Dices,
   Gift,
   Home,
   MessageSquare,
+  Palette,
   ShieldAlert,
   ShieldCheck,
+  TrendingUp,
   Trophy,
 } from 'lucide-react';
 import type { ActivePage } from '../types';
@@ -28,9 +29,10 @@ export const NAV_ITEMS: Array<{
   icon: React.FC<{ className?: string }>;
 }> = [
   { id: 'home', label: 'Home', shortLabel: 'Home', icon: Home },
-  { id: 'dice-duels', label: 'Dice Duels', shortLabel: 'Duels', icon: Dices },
+  { id: 'dice-duels', label: 'Color Dice', shortLabel: 'Colors', icon: Palette },
   { id: 'coinflip', label: 'Coinflip', shortLabel: 'Flip', icon: Coins },
   { id: 'jackpot', label: 'Jackpot Vault', shortLabel: 'Pot', icon: Crown },
+  { id: 'upgrader', label: 'Upgrader', shortLabel: 'Upgrade', icon: TrendingUp },
   { id: 'wager-race', label: 'Wager Race', shortLabel: 'Race', icon: Trophy },
   { id: 'fairness', label: 'Provably Fair', shortLabel: 'Fair', icon: ShieldCheck },
   { id: 'rewards', label: 'Promo & Rewards', shortLabel: 'Promo', icon: Gift },
