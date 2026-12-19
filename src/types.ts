@@ -493,3 +493,49 @@ export interface UpgraderRollRecord {
   nonce: number;
   createdAtMs: number;
 }
+
+export interface UpgraderStockPetItem extends PetItem {
+  stockId: string;
+  addedAtMs: number;
+  addedBy?: string;
+}
+
+export interface UpgraderPoolState {
+  gems: number;
+  pets: UpgraderStockPetItem[];
+  updatedAtMs: number;
+}
+
+export interface RemovedUserEntry {
+  uid: string;
+  robloxId: number;
+  discordId?: string;
+  username: string;
+  displayName?: string;
+  avatarUrl?: string;
+  reason: string;
+  removedBy: string;
+  removedAtMs: number;
+  deviceHashes: string[];
+  ipHashes: string[];
+  restored?: boolean;
+  restoredAtMs?: number;
+}
+
+export interface AltLoginAlert {
+  id: string;
+  newUid: string;
+  newUsername: string;
+  newRobloxId: number;
+  newDiscordUsername?: string;
+  newAvatarUrl?: string;
+  matchedRemovedUid: string;
+  matchedRemovedUsername: string;
+  matchedRemovedReason: string;
+  matchType: 'device_and_ip' | 'device' | 'ip' | 'account';
+  detectedAtMs: number;
+  lastSeenAtMs: number;
+  seenCount: number;
+  dismissed?: boolean;
+}
+

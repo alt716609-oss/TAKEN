@@ -35,14 +35,17 @@ import {
   Sparkles,
   Terminal,
   Trash2,
+  TrendingUp,
   Trophy,
   Upload,
   UserCog,
+  UserX,
   Users,
   Vault,
   X,
 } from 'lucide-react';
 import type {
+  AltLoginAlert,
   AutoBotConfig,
   AutoBotLogEntry,
   CoinSide,
@@ -54,6 +57,7 @@ import type {
   LiveGiveaway,
   PetItem,
   RainPoolState,
+  RemovedUserEntry,
   SiteConfig,
   StorageDiagnostics,
   TaxTreasuryState,
@@ -82,6 +86,8 @@ import {
 } from '../lib/staffUtils';
 import { isBotMatch, isBotUid, sanitizeBotDisplayName, type TestBotGameType } from '../lib/testBot';
 import { AvatarImage, GemIcon, PetThumbnail } from './Icons';
+import { OwnerUpgraderStockTab } from './owner/OwnerUpgraderStockTab';
+import { OwnerRemovedAltsSection } from './owner/OwnerRemovedAltsSection';
 
 export interface TestBotPostPayload {
   gameType: TestBotGameType;
@@ -181,9 +187,10 @@ interface OwnerPanelViewProps {
   storageDiagnostics?: StorageDiagnostics | null;
   onExportBackup?: () => Promise<void>;
   onImportBackup?: (rawJson: string) => Promise<{ usersCount: number; tradesCount: number; promoCodesCount: number }>;
+  onUserRemovedFromSite?: (removedUid: string) => void;
 }
 
-type PanelTab = 'test-bot' | 'giveaway' | 'users' | 'trades' | 'tax' | 'broadcast';
+type PanelTab = 'test-bot' | 'upgrader' | 'giveaway' | 'users' | 'trades' | 'tax' | 'broadcast';
 
 const BOT_COLOR_DOT: Record<DiceColor, string> = {
   Red: 'bg-rose-500',
@@ -246,6 +253,7 @@ export function OwnerPanelView({
   storageDiagnostics = null,
   onExportBackup,
   onImportBackup,
+  onUserRemovedFromSite,
 }: OwnerPanelViewProps) {
   const callerRole = getEffectiveRole(user, callerEmail);
   const effectiveIsOwner = isCallerOwner || callerRole === 'Owner';
@@ -294,6 +302,10 @@ export function OwnerPanelView({
   const [warnSendDiscord, setWarnSendDiscord] = useState(true);
   const [modBusy, setModBusy] = useState(false);
   const [modNotice, setModNotice] = useState<string | null>(null);
+  const [removeReason, setRemoveReason] = useState('');
+  const [removedUsers, setRemovedUsers] = useState<RemovedUserEntry[]>([]);
+  const [altAlerts, setAltAlerts] = useState<AltLoginAlert[]>([]);
+  const [altBusy, setAltBusy] = useState(false);
 
   // Trades, Holder & Discord Bot State
   const [holderInput, setHolderInput] = useState(siteConfig.holderRobloxUsername);
@@ -372,7 +384,7 @@ export function OwnerPanelView({
   useEffect(() => {
     if (
       !effectiveIsOwner &&
-      (activeTab === 'test-bot' || activeTab === 'tax' || activeTab === 'giveaway')
+      (activeTab === 'test-bot' || activeTab === 'upgrader' || activeTab === 'tax' || activeTab === 'giveaway')
     ) {
       setActiveTab('users');
     }
@@ -461,10 +473,28 @@ export function OwnerPanelView({
       .catch(() => {});
   }, []);
 
+  const loadRemovedAndAltAlerts = useCallback(async () => {
+    if (!effectiveIsOwner) return;
+    try {
+      const headers = await resolveHeaders();
+      const res = await fetch('/api/owner/alt-alerts', {
+        credentials: 'include',
+        headers,
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (Array.isArray(data?.removedUsers)) setRemovedUsers(data.removedUsers);
+      if (Array.isArray(data?.altLoginAlerts)) setAltAlerts(data.altLoginAlerts);
+    } catch {
+      // Ignore transient network errors
+    }
+  }, [effectiveIsOwner, resolveHeaders]);
+
   useEffect(() => {
     void loadDiscordBotStatus();
     void loadAutoBotOwnerConfig();
-  }, [loadDiscordBotStatus, loadAutoBotOwnerConfig]);
+    void loadRemovedAndAltAlerts();
+  }, [loadDiscordBotStatus, loadAutoBotOwnerConfig, loadRemovedAndAltAlerts]);
 
   useEffect(() => {
     if (allUsers.length > 0 && !allUsers.some((u) => u.uid === giveawayTargetUid)) {
@@ -927,6 +957,92 @@ export function OwnerPanelView({
     }
   };
 
+  const handleRemoveUserFromSite = async () => {
+    if (!effectiveIsOwner || modBusy || getEffectiveRole(selectedTarget) === 'Owner') return;
+    setModBusy(true);
+    setModNotice(null);
+    try {
+      const headers = await resolveHeaders();
+      const res = await fetch(`/api/owner/users/${encodeURIComponent(selectedTarget.uid)}/remove`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ reason: removeReason.trim() || 'Removed by Owner' }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setModNotice(data?.error || 'Could not remove user from site.');
+        return;
+      }
+      if (Array.isArray(data.removedUsers)) setRemovedUsers(data.removedUsers);
+      if (Array.isArray(data.altLoginAlerts)) setAltAlerts(data.altLoginAlerts);
+      setModNotice(
+        `Removed @${selectedTarget.username} from the site. Their device/IP are tracked for alt logins.`
+      );
+      setRemoveReason('');
+      onUserRemovedFromSite?.(selectedTarget.uid);
+      setTargetUid(user.uid);
+    } finally {
+      setModBusy(false);
+    }
+  };
+
+  const handleRestoreRemovedUser = async (uid: string, username: string) => {
+    if (!effectiveIsOwner || altBusy) return;
+    setAltBusy(true);
+    try {
+      const headers = await resolveHeaders();
+      const res = await fetch(`/api/owner/removed-users/${encodeURIComponent(uid)}/restore`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...headers },
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok) {
+        if (Array.isArray(data?.removedUsers)) setRemovedUsers(data.removedUsers);
+        if (Array.isArray(data?.altLoginAlerts)) setAltAlerts(data.altLoginAlerts);
+        setModNotice(`Allowed @${username} back on the site and stopped alt alerts for that entry.`);
+      }
+    } finally {
+      setAltBusy(false);
+    }
+  };
+
+  const handleDismissAltAlert = async (alertId: string) => {
+    if (!effectiveIsOwner || altBusy) return;
+    setAltBusy(true);
+    try {
+      const headers = await resolveHeaders();
+      const res = await fetch(`/api/owner/alt-alerts/${encodeURIComponent(alertId)}/dismiss`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...headers },
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && Array.isArray(data?.altLoginAlerts)) {
+        setAltAlerts(data.altLoginAlerts);
+      }
+    } finally {
+      setAltBusy(false);
+    }
+  };
+
+  const handleClearAllAltAlerts = async () => {
+    if (!effectiveIsOwner || altBusy) return;
+    setAltBusy(true);
+    try {
+      const headers = await resolveHeaders();
+      const res = await fetch('/api/owner/alt-alerts/clear', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...headers },
+      });
+      if (res.ok) setAltAlerts([]);
+    } finally {
+      setAltBusy(false);
+    }
+  };
+
   const selectedTargetPetRap = selectedTarget.inventory.reduce(
     (sum, p) => sum + (Number(p.value) || 0),
     0
@@ -948,6 +1064,12 @@ export function OwnerPanelView({
             icon: Bot,
           },
           {
+            id: 'upgrader' as const,
+            label: 'Upgrader Stock',
+            badge: 'Owner',
+            icon: TrendingUp,
+          },
+          {
             id: 'giveaway' as const,
             label: 'Giveaways',
             badge: liveGiveaway?.status === 'live' ? 'LIVE' : undefined,
@@ -955,7 +1077,12 @@ export function OwnerPanelView({
           },
         ]
       : []),
-    { id: 'users', label: 'Users & Roles', badge: directoryUsers.length, icon: Users },
+    {
+      id: 'users',
+      label: 'Users & Roles',
+      badge: altAlerts.length > 0 ? `${altAlerts.length} ALT` : directoryUsers.length,
+      icon: Users,
+    },
     ...(canManageTrades
       ? [
           {
@@ -1053,6 +1180,14 @@ export function OwnerPanelView({
           );
         })}
       </div>
+
+      {/* TAB: OWNER-ONLY UPGRADER POOL & RESTOCK */}
+      {activeTab === 'upgrader' && effectiveIsOwner && (
+        <OwnerUpgraderStockTab
+          liveRapPets={liveRapPets}
+          resolveHeaders={resolveHeaders}
+        />
+      )}
 
       {/* TAB 1: OWNER-ONLY TEST BOT */}
       {activeTab === 'test-bot' && effectiveIsOwner && (
@@ -2850,10 +2985,54 @@ export function OwnerPanelView({
                       </button>
                     </div>
                   </form>
+
+                  {effectiveIsOwner && (
+                    <div className="rounded-xl bg-rose-950/25 border border-rose-500/40 p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-rose-200 flex items-center gap-1.5">
+                          <UserX className="w-3.5 h-3.5 text-rose-400" />
+                          <span>Remove from Site (Tracks Alt Logins)</span>
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-rose-200/80">
+                        Removes @{selectedTarget.username} from the active site and logs their device &amp; network hash. If they ever sign in with another username, it gets registered under Alt Login Alerts below.
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          value={removeReason}
+                          disabled={modBusy || getEffectiveRole(selectedTarget) === 'Owner'}
+                          onChange={(e) => setRemoveReason(e.target.value)}
+                          placeholder="Reason for removing user..."
+                          className="sm:col-span-2 bg-[#080c14] border border-rose-500/30 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                        />
+                        <button
+                          type="button"
+                          disabled={modBusy || getEffectiveRole(selectedTarget) === 'Owner'}
+                          onClick={() => void handleRemoveUserFromSite()}
+                          className="btn-ruby disabled:opacity-45 text-white text-xs font-bold px-3 py-1.5 rounded-lg cursor-pointer inline-flex items-center justify-center gap-1.5"
+                        >
+                          <UserX className="w-3.5 h-3.5" />
+                          <span>Remove User</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           </div>
+
+          {effectiveIsOwner && (
+            <OwnerRemovedAltsSection
+              removedUsers={removedUsers}
+              altAlerts={altAlerts}
+              busy={altBusy}
+              onRestoreRemoved={handleRestoreRemovedUser}
+              onDismissAlert={handleDismissAltAlert}
+              onClearAllAlerts={handleClearAllAltAlerts}
+            />
+          )}
 
           {effectiveIsOwner && (
             <div className="rounded-xl bg-[#080c14] border border-white/[0.08] p-4 space-y-3">

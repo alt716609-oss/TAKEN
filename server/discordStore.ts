@@ -19,6 +19,14 @@ import {
   type UpgraderDirection,
 } from '../src/lib/upgraderMath.ts';
 import {
+  classifyUpgraderPetTier,
+  validateUpgraderPoolAvailability,
+} from '../src/lib/upgraderPool.ts';
+import {
+  findRecentAltAlert,
+  matchRemovedUserSignature,
+} from '../src/lib/altDetection.ts';
+import {
   buildTestBotCoinflipPayload,
   buildTestBotDicePayload,
   buildTestBotJackpotEntry,
@@ -49,6 +57,7 @@ import {
   sanitizeMinWagerGems,
 } from '../src/lib/giveawayUtils.ts';
 import type {
+  AltLoginAlert,
   AutoBotConfig,
   AutoBotLogEntry,
   CoinSide,
@@ -63,10 +72,13 @@ import type {
   LiveGiveaway,
   PetItem,
   PromoCodeDoc,
+  RemovedUserEntry,
   SiteConfig,
   TaxTreasuryHistoryItem,
   TaxTreasuryState,
+  UpgraderPoolState,
   UpgraderRollRecord,
+  UpgraderStockPetItem,
 } from '../src/types.ts';
 
 export interface StoredPetItem {
@@ -360,6 +372,11 @@ interface DiscordStoreData {
   jackpots: JackpotRound[];
   upgraderRolls?: UpgraderRollRecord[];
   upgraderNoncesByUid?: Record<string, number>;
+  upgraderPool?: UpgraderPoolState;
+  userDeviceHashesByUid?: Record<string, string[]>;
+  userIpHashesByUid?: Record<string, string[]>;
+  removedUsers?: RemovedUserEntry[];
+  altLoginAlerts?: AltLoginAlert[];
   promoCodes: Record<string, StoredPromoCode>;
   promoRedemptions: Record<string, number>;
   siteConfig: SiteConfig;
@@ -551,6 +568,11 @@ function createDefaultStore(): DiscordStoreData {
     jackpots: [],
     upgraderRolls: [],
     upgraderNoncesByUid: {},
+    upgraderPool: { gems: 0, pets: [], updatedAtMs: 0 },
+    userDeviceHashesByUid: {},
+    userIpHashesByUid: {},
+    removedUsers: [],
+    altLoginAlerts: [],
     promoCodes: {},
     promoRedemptions: {},
     siteConfig: { ...DEFAULT_SITE_CONFIG },
@@ -679,6 +701,34 @@ function normalizeStoreData(parsed: Partial<DiscordStoreData>): DiscordStoreData
       parsed.upgraderNoncesByUid && typeof parsed.upgraderNoncesByUid === 'object'
         ? parsed.upgraderNoncesByUid
         : {},
+    upgraderPool: {
+      gems: Math.max(0, Math.round(Number(parsed.upgraderPool?.gems) || 0)),
+      pets: Array.isArray(parsed.upgraderPool?.pets)
+        ? parsed.upgraderPool!.pets
+            .filter((p): p is UpgraderStockPetItem => Boolean(p && p.name && classifyUpgraderPetTier(p.name, p.rarity)))
+            .map((p, idx) => ({
+              ...sanitizeStoredPet(p),
+              rarity: classifyUpgraderPetTier(p.name, p.rarity) || 'Huge',
+              stockId:
+                typeof p.stockId === 'string' && p.stockId.trim()
+                  ? p.stockId.trim().slice(0, 96)
+                  : `stk-migrated-${idx}-${crypto.randomBytes(2).toString('hex')}`,
+              addedAtMs: Math.max(0, Math.round(Number(p.addedAtMs) || Date.now())),
+              addedBy: typeof p.addedBy === 'string' ? p.addedBy.slice(0, 32) : undefined,
+            }))
+        : [],
+      updatedAtMs: Math.max(0, Math.round(Number(parsed.upgraderPool?.updatedAtMs) || 0)),
+    },
+    userDeviceHashesByUid:
+      parsed.userDeviceHashesByUid && typeof parsed.userDeviceHashesByUid === 'object'
+        ? parsed.userDeviceHashesByUid
+        : {},
+    userIpHashesByUid:
+      parsed.userIpHashesByUid && typeof parsed.userIpHashesByUid === 'object'
+        ? parsed.userIpHashesByUid
+        : {},
+    removedUsers: Array.isArray(parsed.removedUsers) ? parsed.removedUsers.slice(0, 500) : [],
+    altLoginAlerts: Array.isArray(parsed.altLoginAlerts) ? parsed.altLoginAlerts.slice(0, 500) : [],
     chatMessages: Array.isArray(parsed.chatMessages) ? parsed.chatMessages : [],
     rainState: parsed.rainState
       ? {
@@ -3329,6 +3379,356 @@ export function cancelCoinflipServer(uid: string, gameId: string): void {
   persistStore();
 }
 
+export function getUpgraderPoolServer(): UpgraderPoolState {
+  const store = getStore();
+  if (!store.upgraderPool) {
+    store.upgraderPool = { gems: 0, pets: [], updatedAtMs: 0 };
+  }
+  return {
+    gems: Math.max(0, Math.round(Number(store.upgraderPool.gems) || 0)),
+    pets: Array.isArray(store.upgraderPool.pets) ? store.upgraderPool.pets.slice() : [],
+    updatedAtMs: Math.max(0, Math.round(Number(store.upgraderPool.updatedAtMs) || 0)),
+  };
+}
+
+export function restockUpgraderGemsServer(
+  mode: 'add' | 'set' | 'clear',
+  amountRaw: number
+): UpgraderPoolState {
+  const store = getStore();
+  const current = getUpgraderPoolServer();
+  const amt = Math.max(0, Math.round(Number(amountRaw) || 0));
+  const nextGems =
+    mode === 'clear'
+      ? 0
+      : mode === 'set'
+        ? amt
+        : Math.max(0, Math.round(current.gems + amt));
+  store.upgraderPool = {
+    gems: Math.min(100_000_000_000_000_000, nextGems),
+    pets: current.pets,
+    updatedAtMs: Date.now(),
+  };
+  persistStore();
+  return getUpgraderPoolServer();
+}
+
+export function restockUpgraderPetsServer(
+  petsRaw: PetItem[],
+  quantityRaw = 1,
+  addedBy = 'Owner'
+): UpgraderPoolState {
+  const store = getStore();
+  const current = getUpgraderPoolServer();
+  const incoming = Array.isArray(petsRaw) ? petsRaw.slice(0, 50) : [];
+  if (incoming.length === 0) {
+    throw new Error('Select at least one Huge, Titanic, or Gargantuan pet to stock.');
+  }
+  const qty = Math.max(1, Math.min(25, Math.round(Number(quantityRaw) || 1)));
+  const added: UpgraderStockPetItem[] = [];
+
+  for (const raw of incoming) {
+    const clean = sanitizeStoredPet(raw);
+    const tier = classifyUpgraderPetTier(clean.name, raw?.rarity);
+    if (!tier) {
+      throw new Error(
+        `Only Huge, Titanic, and Gargantuan pets can be stocked in Upgrader ("${clean.name}" is too small).`
+      );
+    }
+    if (clean.value <= 0) {
+      throw new Error(`"${clean.name}" must have a valid gem value greater than 0.`);
+    }
+    for (let i = 0; i < qty; i++) {
+      added.push({
+        ...clean,
+        rarity: tier,
+        id: `${clean.id}-upgstock-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        stockId: `stk-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+        addedAtMs: Date.now(),
+        addedBy: String(addedBy || 'Owner').slice(0, 32),
+      });
+    }
+  }
+
+  const nextPets = [...added, ...current.pets].slice(0, 300);
+  store.upgraderPool = {
+    gems: current.gems,
+    pets: nextPets,
+    updatedAtMs: Date.now(),
+  };
+  persistStore();
+  return getUpgraderPoolServer();
+}
+
+export function removeUpgraderPoolPetServer(
+  stockId: string,
+  removeMatchingStack = false
+): UpgraderPoolState {
+  const store = getStore();
+  const current = getUpgraderPoolServer();
+  const cleanId = String(stockId || '').trim();
+  if (!cleanId) return current;
+
+  const target = current.pets.find((p) => p.stockId === cleanId || p.id === cleanId);
+  if (!target) return current;
+
+  const nextPets = removeMatchingStack
+    ? current.pets.filter(
+        (p) =>
+          !(
+            p.name.trim().toLowerCase() === target.name.trim().toLowerCase() &&
+            Math.round(p.value) === Math.round(target.value) &&
+            p.rarity === target.rarity
+          )
+      )
+    : current.pets.filter((p) => p.stockId !== target.stockId);
+
+  store.upgraderPool = {
+    gems: current.gems,
+    pets: nextPets,
+    updatedAtMs: Date.now(),
+  };
+  persistStore();
+  return getUpgraderPoolServer();
+}
+
+export function clearUpgraderPoolServer(scope: 'all' | 'pets' | 'gems' = 'all'): UpgraderPoolState {
+  const store = getStore();
+  const current = getUpgraderPoolServer();
+  store.upgraderPool = {
+    gems: scope === 'pets' ? current.gems : 0,
+    pets: scope === 'gems' ? current.pets : [],
+    updatedAtMs: Date.now(),
+  };
+  persistStore();
+  return getUpgraderPoolServer();
+}
+
+export function recordUserIdentitySignatureServer(
+  uid: string,
+  info: {
+    deviceHash?: string;
+    ipHash?: string;
+    robloxId?: number;
+    discordId?: string;
+    username?: string;
+    discordUsername?: string;
+    avatarUrl?: string;
+  }
+): { matchedRemoved: RemovedUserEntry | null; altAlert: AltLoginAlert | null } {
+  const store = getStore();
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid || isBotUid(cleanUid)) {
+    return { matchedRemoved: null, altAlert: null };
+  }
+
+  const deviceHash = typeof info.deviceHash === 'string' ? info.deviceHash.trim() : '';
+  const ipHash = typeof info.ipHash === 'string' ? info.ipHash.trim() : '';
+  let changed = false;
+
+  if (deviceHash) {
+    const devMap = store.userDeviceHashesByUid || {};
+    const existing = Array.isArray(devMap[cleanUid]) ? devMap[cleanUid] : [];
+    if (!existing.includes(deviceHash)) {
+      devMap[cleanUid] = [deviceHash, ...existing].slice(0, 10);
+      store.userDeviceHashesByUid = devMap;
+      changed = true;
+    }
+  }
+
+  if (ipHash) {
+    const ipMap = store.userIpHashesByUid || {};
+    const existing = Array.isArray(ipMap[cleanUid]) ? ipMap[cleanUid] : [];
+    if (!existing.includes(ipHash)) {
+      ipMap[cleanUid] = [ipHash, ...existing].slice(0, 10);
+      store.userIpHashesByUid = ipMap;
+      changed = true;
+    }
+  }
+
+  const removedList = Array.isArray(store.removedUsers) ? store.removedUsers : [];
+  const match = matchRemovedUserSignature(
+    {
+      uid: cleanUid,
+      robloxId: info.robloxId,
+      discordId: info.discordId,
+      deviceHash,
+      ipHash,
+    },
+    removedList
+  );
+
+  let altAlert: AltLoginAlert | null = null;
+  if (match) {
+    // Only skip if it's literally the same removed UID (already blocked), OR log it too if they tried returning.
+    const nowMs = Date.now();
+    const alerts = Array.isArray(store.altLoginAlerts) ? store.altLoginAlerts : [];
+    const existingAlert = findRecentAltAlert(alerts, cleanUid, match.matched.uid, nowMs);
+    if (existingAlert) {
+      existingAlert.lastSeenAtMs = nowMs;
+      existingAlert.seenCount = (existingAlert.seenCount || 1) + 1;
+      if (match.matchType === 'device_and_ip' || existingAlert.matchType === 'ip') {
+        existingAlert.matchType = match.matchType;
+      }
+      if (info.username) existingAlert.newUsername = info.username.slice(0, 32);
+      if (info.avatarUrl) existingAlert.newAvatarUrl = info.avatarUrl.slice(0, 512);
+      altAlert = { ...existingAlert };
+      changed = true;
+    } else {
+      altAlert = {
+        id: `alt-${nowMs}-${crypto.randomBytes(3).toString('hex')}`,
+        newUid: cleanUid,
+        newUsername: String(info.username || 'Unknown').slice(0, 32),
+        newRobloxId: Math.max(0, Math.round(Number(info.robloxId) || 0)),
+        newDiscordUsername: info.discordUsername ? String(info.discordUsername).slice(0, 48) : undefined,
+        newAvatarUrl: info.avatarUrl ? String(info.avatarUrl).slice(0, 512) : undefined,
+        matchedRemovedUid: match.matched.uid,
+        matchedRemovedUsername: match.matched.username,
+        matchedRemovedReason: match.matched.reason,
+        matchType: match.matchType,
+        detectedAtMs: nowMs,
+        lastSeenAtMs: nowMs,
+        seenCount: 1,
+        dismissed: false,
+      };
+      store.altLoginAlerts = [altAlert, ...alerts].slice(0, 300);
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    persistStore();
+  }
+  return { matchedRemoved: match?.matched || null, altAlert };
+}
+
+export function removeUserFromSiteServer(
+  targetUid: string,
+  reason: string,
+  removedBy: string
+): { ok: boolean; entry?: RemovedUserEntry; error?: string } {
+  const store = getStore();
+  const cleanUid = String(targetUid || '').trim();
+  const existing = findStoredUserByUid(cleanUid);
+  if (!existing) {
+    return { ok: false, error: 'User not found in directory.' };
+  }
+  if (existing.role === 'Owner' || existing.rank === 'Owner') {
+    return { ok: false, error: 'Cannot remove an Owner account.' };
+  }
+
+  const uid = existing.uid;
+  const knownDevices = new Set<string>(store.userDeviceHashesByUid?.[uid] || []);
+  const knownIps = new Set<string>(store.userIpHashesByUid?.[uid] || []);
+  if (existing.discordId && store.userDeviceHashesByUid?.[`discord_${existing.discordId}`]) {
+    for (const h of store.userDeviceHashesByUid[`discord_${existing.discordId}`]) knownDevices.add(h);
+  }
+  if (existing.robloxId > 0 && store.userDeviceHashesByUid?.[`roblox_${existing.robloxId}`]) {
+    for (const h of store.userDeviceHashesByUid[`roblox_${existing.robloxId}`]) knownDevices.add(h);
+  }
+  if (existing.discordId && store.userIpHashesByUid?.[`discord_${existing.discordId}`]) {
+    for (const h of store.userIpHashesByUid[`discord_${existing.discordId}`]) knownIps.add(h);
+  }
+  if (existing.robloxId > 0 && store.userIpHashesByUid?.[`roblox_${existing.robloxId}`]) {
+    for (const h of store.userIpHashesByUid[`roblox_${existing.robloxId}`]) knownIps.add(h);
+  }
+
+  const nowMs = Date.now();
+  const entry: RemovedUserEntry = {
+    uid,
+    robloxId: existing.robloxId || 0,
+    discordId: existing.discordId || undefined,
+    username: existing.robloxUsername || existing.displayName || existing.discordUsername || uid,
+    displayName: existing.displayName || undefined,
+    avatarUrl: existing.avatarUrl || undefined,
+    reason: String(reason || '').trim().slice(0, 180) || 'Removed by owner',
+    removedBy: String(removedBy || 'Owner').slice(0, 32),
+    removedAtMs: nowMs,
+    deviceHashes: Array.from(knownDevices).slice(0, 20),
+    ipHashes: Array.from(knownIps).slice(0, 20),
+    restored: false,
+  };
+
+  const prevRemoved = Array.isArray(store.removedUsers) ? store.removedUsers : [];
+  store.removedUsers = [entry, ...prevRemoved.filter((r) => r.uid !== uid)].slice(0, 500);
+
+  // Remove user from active directory & profiles so they are completely gone from the site
+  delete store.registeredUsersByUid[uid];
+  if (existing.discordId) {
+    delete store.registeredUsersByUid[`discord_${existing.discordId}`];
+    delete store.profilesByDiscordId[existing.discordId];
+  }
+  if (existing.robloxId > 0) {
+    delete store.registeredUsersByUid[`roblox_${existing.robloxId}`];
+    delete store.profilesByRobloxId[String(existing.robloxId)];
+  }
+
+  // Clear waiting PvP lobbies created by the removed user
+  store.rooms = (store.rooms || []).filter(
+    (r) => !(r.status === 'waiting' && r.createdByUid === uid)
+  );
+  store.coinflips = (store.coinflips || []).filter(
+    (c) => !(c.status === 'waiting' && c.createdByUid === uid)
+  );
+
+  persistStore();
+  return { ok: true, entry };
+}
+
+export function listRemovedUsersServer(): RemovedUserEntry[] {
+  const store = getStore();
+  const list = Array.isArray(store.removedUsers) ? store.removedUsers : [];
+  return list.slice().sort((a, b) => b.removedAtMs - a.removedAtMs);
+}
+
+export function restoreRemovedUserServer(removedUid: string): boolean {
+  const store = getStore();
+  const clean = String(removedUid || '').trim();
+  const list = Array.isArray(store.removedUsers) ? store.removedUsers : [];
+  const item = list.find((r) => r.uid === clean);
+  if (!item) return false;
+  item.restored = true;
+  item.restoredAtMs = Date.now();
+  persistStore();
+  return true;
+}
+
+export function listAltLoginAlertsServer(includeDismissed = false): AltLoginAlert[] {
+  const store = getStore();
+  const list = Array.isArray(store.altLoginAlerts) ? store.altLoginAlerts : [];
+  return list
+    .filter((a) => includeDismissed || !a.dismissed)
+    .slice()
+    .sort((a, b) => (b.lastSeenAtMs || b.detectedAtMs) - (a.lastSeenAtMs || a.detectedAtMs));
+}
+
+export function dismissAltLoginAlertServer(alertId: string): boolean {
+  const store = getStore();
+  const clean = String(alertId || '').trim();
+  const list = Array.isArray(store.altLoginAlerts) ? store.altLoginAlerts : [];
+  const item = list.find((a) => a.id === clean);
+  if (!item) return false;
+  item.dismissed = true;
+  persistStore();
+  return true;
+}
+
+export function clearAltLoginAlertsServer(): void {
+  const store = getStore();
+  store.altLoginAlerts = [];
+  persistStore();
+}
+
+export function isUidRemovedServer(uid?: string, robloxId?: number, discordId?: string): RemovedUserEntry | null {
+  const store = getStore();
+  const list = Array.isArray(store.removedUsers) ? store.removedUsers : [];
+  const match = matchRemovedUserSignature(
+    { uid, robloxId, discordId },
+    list
+  );
+  return match && match.matchType === 'account' ? match.matched : null;
+}
+
 export function listRecentUpgraderRollsServer(limit = 25): UpgraderRollRecord[] {
   const store = getStore();
   const list = Array.isArray(store.upgraderRolls) ? store.upgraderRolls : [];
@@ -3340,7 +3740,7 @@ export function playUpgraderServer(
   payload: {
     stakePets: PetItem[];
     stakeGems: number;
-    targetPets: PetItem[];
+    targetPets: Array<PetItem & { stockId?: string }>;
     targetGems: number;
     direction: UpgraderDirection;
     clientSeed?: string;
@@ -3358,9 +3758,22 @@ export function playUpgraderServer(
   const stakeValue = Math.round(cleanStakePets.reduce((a, p) => a + p.value, 0) + stakeGems);
   if (stakeValue <= 0) throw new Error('Add gems or pets to your stake.');
 
-  const cleanTargetPets = (Array.isArray(payload.targetPets) ? payload.targetPets : [])
-    .slice(0, UPGRADER_MAX_TARGET_PETS)
-    .map(sanitizeStoredPet);
+  const rawTargetPets = (Array.isArray(payload.targetPets) ? payload.targetPets : []).slice(
+    0,
+    UPGRADER_MAX_TARGET_PETS
+  );
+  const cleanTargetPets: Array<StoredPetItem & { stockId?: string }> = rawTargetPets.map((raw) => {
+    const clean = sanitizeStoredPet(raw);
+    const tier = classifyUpgraderPetTier(clean.name, raw?.rarity);
+    if (!tier) {
+      throw new Error('Only Huge, Titanic, and Gargantuan pets are eligible in Upgrader.');
+    }
+    return {
+      ...clean,
+      rarity: tier,
+      stockId: typeof raw?.stockId === 'string' ? raw.stockId : undefined,
+    };
+  });
   const targetGems = Math.max(0, Math.round(Number(payload.targetGems) || 0));
   const targetValue = Math.round(cleanTargetPets.reduce((a, p) => a + p.value, 0) + targetGems);
 
@@ -3368,6 +3781,13 @@ export function playUpgraderServer(
   const odds = computeUpgraderOdds(stakeValue, targetValue, direction);
   if (!odds.valid) {
     throw new Error(odds.reason || 'Invalid upgrade target.');
+  }
+
+  // Strictly validate against real owner-stocked Upgrader pool
+  const currentPool = getUpgraderPoolServer();
+  const stockCheck = validateUpgraderPoolAvailability(currentPool, targetGems, cleanTargetPets);
+  if (!stockCheck.ok) {
+    throw new Error(stockCheck.error || 'Upgrader pool does not have enough stock.');
   }
 
   // Lock player's wagered Gems and Pets immediately
@@ -3387,9 +3807,10 @@ export function playUpgraderServer(
   nonces[user.uid] = nonce;
   store.upgraderNoncesByUid = nonces;
 
-  const clientSeed = String(payload.clientSeed || `99flip-${user.robloxId || 'guest'}`)
-    .trim()
-    .slice(0, 64) || '99flip-default';
+  const clientSeed =
+    String(payload.clientSeed || `99flip-${user.robloxId || 'guest'}`)
+      .trim()
+      .slice(0, 64) || '99flip-default';
   const serverSeed = crypto.randomBytes(32).toString('hex');
   const serverSeedHash = crypto.createHash('sha256').update(serverSeed).digest('hex');
   const outcomeDigest = crypto
@@ -3403,13 +3824,25 @@ export function playUpgraderServer(
   const id = `upg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   const netWinProfit = Math.max(0, odds.targetValue - odds.stakeValue);
 
+  // Deduct real prize gems/pets from the owner-stocked Upgrader pool when player wins
+  if (won && store.upgraderPool) {
+    const matchedIds = new Set(stockCheck.matchedStockIds);
+    store.upgraderPool = {
+      gems: Math.max(0, Math.round(currentPool.gems - targetGems)),
+      pets: currentPool.pets.filter((p) => !matchedIds.has(p.stockId)),
+      updatedAtMs: Date.now(),
+    };
+  }
+
   settleParticipantMatchStats(store, {
     uid: user.uid,
     won,
     wagerValue: odds.stakeValue,
     netWinAfterTax: netWinProfit,
     wonGems: won ? targetGems : 0,
-    wonPets: won ? cleanTargetPets : [],
+    wonPets: won
+      ? cleanTargetPets.map(({ stockId: _drop, ...pet }) => sanitizeStoredPet(pet))
+      : [],
     txId: `tx_${id}`,
     txType: won ? 'upgrader_win' : 'upgrader_loss',
     txDescription: `Upgrader ${won ? 'Win' : 'Loss'} · ${odds.multiplier.toFixed(2)}x (${odds.winChance.toFixed(2)}% · roll ${roll.toFixed(2)})`,
@@ -3453,7 +3886,7 @@ export function playUpgraderServer(
     stakeValue: odds.stakeValue,
     targetValue: odds.targetValue,
     targetGems,
-    targetPets: cleanTargetPets,
+    targetPets: cleanTargetPets.map(({ stockId: _drop, ...pet }) => sanitizeStoredPet(pet)),
     serverSeedHash,
     serverSeed,
     clientSeed,

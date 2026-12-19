@@ -13,7 +13,13 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
-import type { PetItem, UpgraderRollRecord, UserProfile } from '../types';
+import type {
+  PetItem,
+  UpgraderPoolState,
+  UpgraderRollRecord,
+  UpgraderStockPetItem,
+  UserProfile,
+} from '../types';
 import { formatGems } from '../data/mockData';
 import {
   UPGRADER_HOUSE_EDGE_PCT,
@@ -25,6 +31,11 @@ import {
   computeUpgraderOdds,
   type UpgraderDirection,
 } from '../lib/upgraderMath';
+import {
+  classifyUpgraderPetTier,
+  groupUpgraderPoolPets,
+  validateUpgraderPoolAvailability,
+} from '../lib/upgraderPool';
 import {
   playClick,
   playCoinTick,
@@ -50,13 +61,13 @@ interface UpgraderViewProps {
 
 const MULTIPLIER_PRESETS = [1.5, 2, 3, 4, 5, 10, 25, 50];
 const CHANCE_PRESETS = [25, 44, 60];
-const RARITY_FILTERS = ['All', 'Gargantuan', 'Titanic', 'Huge', 'Exclusive'] as const;
+const RARITY_FILTERS = ['All', 'Gargantuan', 'Titanic', 'Huge'] as const;
 
 export function UpgraderView({
   user,
   inventory,
-  liveRapPets,
-  avatars,
+  liveRapPets: _liveRapPets,
+  avatars: _avatars,
   buildAuthHeaders,
   onSyncUser,
   onOpenAuth,
@@ -70,7 +81,7 @@ export function UpgraderView({
 
   const [targetMode, setTargetMode] = useState<'gems' | 'pets'>('gems');
   const [targetGems, setTargetGems] = useState<number>(0);
-  const [selectedTargetPets, setSelectedTargetPets] = useState<PetItem[]>([]);
+  const [selectedTargetPets, setSelectedTargetPets] = useState<UpgraderStockPetItem[]>([]);
   const [activePreset, setActivePreset] = useState<string>('2x');
 
   const [direction, setDirection] = useState<UpgraderDirection>('under');
@@ -82,6 +93,8 @@ export function UpgraderView({
   const [poolSearch, setPoolSearch] = useState('');
   const [poolSort, setPoolSort] = useState<'desc' | 'asc'>('desc');
   const [poolRarity, setPoolRarity] = useState<(typeof RARITY_FILTERS)[number]>('All');
+  const [pool, setPool] = useState<UpgraderPoolState>({ gems: 0, pets: [], updatedAtMs: 0 });
+  const [poolLoaded, setPoolLoaded] = useState(false);
 
   const [spinning, setSpinning] = useState(false);
   const [needleAngle, setNeedleAngle] = useState(0);
@@ -95,19 +108,35 @@ export function UpgraderView({
   const tickTimerRef = useRef<number | null>(null);
   const baseTurnsRef = useRef(0);
 
-  // Load real recent upgrades feed
+  // Load real owner-stocked Upgrader pool & recent upgrades feed
   useEffect(() => {
     let active = true;
-    fetch('/api/arena/upgrader/recent')
-      .then((r) => r.json())
-      .then((data) => {
-        if (active && Array.isArray(data?.rolls)) {
-          setRecentRolls(data.rolls);
-        }
-      })
-      .catch(() => {});
+    const loadPoolAndRecent = () => {
+      fetch('/api/arena/upgrader/recent')
+        .then((r) => r.json())
+        .then((data) => {
+          if (!active) return;
+          if (Array.isArray(data?.rolls)) {
+            setRecentRolls(data.rolls);
+          }
+          if (data?.pool && typeof data.pool === 'object') {
+            setPool({
+              gems: Math.max(0, Math.round(Number(data.pool.gems) || 0)),
+              pets: Array.isArray(data.pool.pets) ? data.pool.pets : [],
+              updatedAtMs: Number(data.pool.updatedAtMs) || 0,
+            });
+          }
+          setPoolLoaded(true);
+        })
+        .catch(() => {
+          if (active) setPoolLoaded(true);
+        });
+    };
+    loadPoolAndRecent();
+    const interval = window.setInterval(loadPoolAndRecent, 15_000);
     return () => {
       active = false;
+      window.clearInterval(interval);
     };
   }, []);
 
@@ -165,18 +194,32 @@ export function UpgraderView({
     [totalStakeValue, totalTargetValue, direction]
   );
 
-  // Filtered PS99 live RAP Item Pool
-  const filteredPool = useMemo(() => {
+  // Grouped owner-stocked pets (strictly Huge / Titanic / Gargantuan)
+  const groupedPoolPets = useMemo(() => {
     const q = poolSearch.trim().toLowerCase();
-    return liveRapPets
-      .filter((p) => {
-        if (poolRarity !== 'All' && p.rarity !== poolRarity) return false;
-        if (q.length >= 2 && !p.name.toLowerCase().includes(q)) return false;
-        return p.value > 0;
-      })
-      .sort((a, b) => (poolSort === 'desc' ? b.value - a.value : a.value - b.value))
-      .slice(0, 40);
-  }, [liveRapPets, poolSearch, poolSort, poolRarity]);
+    const eligible = pool.pets.filter((p) => {
+      const tier = classifyUpgraderPetTier(p.name, p.rarity);
+      if (!tier) return false;
+      if (poolRarity !== 'All' && tier !== poolRarity) return false;
+      if (q.length >= 2 && !p.name.toLowerCase().includes(q)) return false;
+      return p.value > 0;
+    });
+    const grouped = groupUpgraderPoolPets(eligible);
+    return grouped.sort((a, b) =>
+      poolSort === 'desc' ? b.sample.value - a.sample.value : a.sample.value - b.sample.value
+    );
+  }, [pool.pets, poolSearch, poolSort, poolRarity]);
+
+  const poolIsCompletelyEmpty = pool.gems <= 0 && pool.pets.length === 0;
+  const stockCheck = useMemo(
+    () =>
+      validateUpgraderPoolAvailability(
+        pool,
+        targetMode === 'gems' ? totalTargetValue : 0,
+        targetMode === 'pets' ? selectedTargetPets : []
+      ),
+    [pool, targetMode, totalTargetValue, selectedTargetPets]
+  );
 
   const handleApplyMultiplier = (mult: number) => {
     playClick();
@@ -208,18 +251,35 @@ export function UpgraderView({
     );
   };
 
-  const handleToggleTargetPet = (pet: PetItem) => {
+  const handleAddTargetStockPet = (stockIds: string[], sample: UpgraderStockPetItem) => {
     playClick();
     setErrorMsg(null);
     setTargetMode('pets');
     setActivePreset('custom');
     setTargetGems(0);
     setSelectedTargetPets((prev) => {
-      const idx = prev.findIndex((p) => p.id === pet.id);
-      if (idx !== -1) return prev.filter((_, i) => i !== idx);
+      const selectedIds = new Set(prev.map((p) => p.stockId));
+      const nextAvailableStockId = stockIds.find((sid) => !selectedIds.has(sid));
+      if (!nextAvailableStockId) {
+        // Already selected all available copies -> remove the last copy of this pet stack
+        let lastIdx = -1;
+        for (let i = prev.length - 1; i >= 0; i--) {
+          if (stockIds.includes(prev[i].stockId)) {
+            lastIdx = i;
+            break;
+          }
+        }
+        return lastIdx >= 0 ? prev.filter((_, i) => i !== lastIdx) : prev;
+      }
       if (prev.length >= UPGRADER_MAX_TARGET_PETS) return prev;
-      return [...prev, pet];
+      const entry = pool.pets.find((p) => p.stockId === nextAvailableStockId) || sample;
+      return [...prev, entry];
     });
+  };
+
+  const handleRemoveTargetStockPet = (stockId: string) => {
+    playClick();
+    setSelectedTargetPets((prev) => prev.filter((p) => p.stockId !== stockId));
   };
 
   const handleSelectGemPool = () => {
@@ -248,6 +308,10 @@ export function UpgraderView({
     }
     if (!odds.valid) {
       setErrorMsg(odds.reason || 'Configure your stake and target first.');
+      return;
+    }
+    if (!stockCheck.ok) {
+      setErrorMsg(stockCheck.error || 'Upgrader pool is currently empty.');
       return;
     }
 
@@ -314,12 +378,22 @@ export function UpgraderView({
         if (data.user) {
           onSyncUser(data.user);
         }
+        if (data.pool && typeof data.pool === 'object') {
+          setPool({
+            gems: Math.max(0, Math.round(Number(data.pool.gems) || 0)),
+            pets: Array.isArray(data.pool.pets) ? data.pool.pets : [],
+            updatedAtMs: Number(data.pool.updatedAtMs) || 0,
+          });
+        }
         if (Array.isArray(data.recent)) {
           setRecentRolls(data.recent);
         }
-        // Remove staked pets that were consumed
+        // Remove staked pets that were consumed and reset target pets so stale stock isn't re-rolled
         if (selectedStakePetIds.length > 0) {
           setSelectedStakePetIds([]);
+        }
+        if (targetMode === 'pets' && rollRec.won) {
+          setSelectedTargetPets([]);
         }
         if (data.user && parsedStakeGems > (data.user.gems || 0)) {
           setStakeGemsInput(String(Math.max(0, Math.round(data.user.gems || 0))));
@@ -781,7 +855,7 @@ export function UpgraderView({
             <button
               type="button"
               data-testid="upgrader-spin-btn"
-              disabled={spinning || (Boolean(user) && !odds.valid)}
+              disabled={spinning || (Boolean(user) && (!odds.valid || !stockCheck.ok))}
               onClick={handleUpgrade}
               className="btn-crimson w-full py-3.5 rounded-xl text-sm font-extrabold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer disabled:opacity-55"
             >
@@ -792,6 +866,10 @@ export function UpgraderView({
                 </>
               ) : !user ? (
                 <span>Sign In to Upgrade</span>
+              ) : poolIsCompletelyEmpty ? (
+                <span>Pool Empty · Restocking Soon</span>
+              ) : !stockCheck.ok ? (
+                <span>Insufficient Pool Stock</span>
               ) : (
                 <>
                   <TrendingUp className="w-4 h-4" />
@@ -892,9 +970,9 @@ export function UpgraderView({
               <div className="min-h-[146px] max-h-[210px] overflow-y-auto grid grid-cols-2 gap-2 pr-1">
                 {selectedTargetPets.map((pet) => (
                   <button
-                    key={pet.id}
+                    key={pet.stockId}
                     type="button"
-                    onClick={() => handleToggleTargetPet(pet)}
+                    onClick={() => handleRemoveTargetStockPet(pet.stockId)}
                     className="group relative rounded-xl p-2 bg-emerald-500/10 border border-emerald-500/40 text-left flex items-center gap-2 cursor-pointer"
                   >
                     <PetThumbnail pet={pet} sizeClass="w-8 h-8" />
@@ -1036,13 +1114,18 @@ export function UpgraderView({
         </section>
       )}
 
-      {/* Bottom Item & Gem Pool Grid (real PS99 Big Games RAP pets) */}
+      {/* Bottom Item & Gem Pool Grid (strictly Owner-stocked Gems & Huge/Titanic/Gargantuan pets) */}
       <section className="vault-card rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-base font-extrabold text-white">Item Pool</h2>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h2 className="font-display text-base font-extrabold text-white">Pool</h2>
+              <span className="text-[11px] font-mono-num text-slate-400">
+                {pool.pets.length} pet{pool.pets.length === 1 ? '' : 's'} · {formatGems(pool.gems)} gems
+              </span>
+            </div>
             <p className="text-[11px] text-slate-400">
-              Pick the Gem Pool or up to {UPGRADER_MAX_TARGET_PETS} live PS99 RAP pets as your upgrade target.
+              Owner-stocked prize pool · Huge, Titanic &amp; Gargantuan pets only.
             </p>
           </div>
 
@@ -1053,7 +1136,7 @@ export function UpgraderView({
                 type="text"
                 value={poolSearch}
                 onChange={(e) => setPoolSearch(e.target.value)}
-                placeholder="Search pool (2+ letters)..."
+                placeholder="Search the pool..."
                 className="rounded-xl bg-[var(--header-top-bg)] border border-[var(--vault-border)] pl-8 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-400 w-48"
               />
             </div>
@@ -1082,39 +1165,45 @@ export function UpgraderView({
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5">
-          {/* Gem Pool Card (like screenshot image_844f6888.png) */}
-          <button
-            type="button"
-            onClick={handleSelectGemPool}
-            className={`group rounded-xl p-3 border text-center flex flex-col items-center justify-between gap-2 transition-all cursor-pointer ${
-              targetMode === 'gems'
-                ? 'bg-sky-500/15 border-sky-400 shadow-[0_0_20px_-8px_rgba(56,189,248,0.6)]'
-                : 'bg-[var(--header-top-bg)] border-[var(--vault-border)] hover:border-sky-400/60'
-            }`}
-          >
-            <div className="w-full flex items-center justify-between text-[9px] font-extrabold uppercase tracking-wider">
-              <span className="text-sky-300">Gems</span>
-              {targetMode === 'gems' && <Check className="w-3.5 h-3.5 text-sky-300" />}
-            </div>
-            <GemIcon className="w-11 h-11 group-hover:scale-110 transition-transform" />
-            <div className="w-full">
-              <p className="text-xs font-extrabold text-white truncate">Gem Pool</p>
-              <p className="text-[11px] font-mono-num font-bold text-sky-300 mt-0.5">
-                Any Multiplier
-              </p>
-            </div>
-          </button>
+          {/* Gem Pool Card (only clickable/available when stocked) */}
+          {pool.gems > 0 && (
+            <button
+              type="button"
+              onClick={handleSelectGemPool}
+              className={`group rounded-xl p-3 border text-center flex flex-col items-center justify-between gap-2 transition-all cursor-pointer ${
+                targetMode === 'gems'
+                  ? 'bg-sky-500/15 border-sky-400 shadow-[0_0_20px_-8px_rgba(56,189,248,0.6)]'
+                  : 'bg-[var(--header-top-bg)] border-[var(--vault-border)] hover:border-sky-400/60'
+              }`}
+            >
+              <div className="w-full flex items-center justify-between text-[9px] font-extrabold uppercase tracking-wider">
+                <span className="text-sky-300">Gems</span>
+                {targetMode === 'gems' && <Check className="w-3.5 h-3.5 text-sky-300" />}
+              </div>
+              <GemIcon className="w-11 h-11 group-hover:scale-110 transition-transform" />
+              <div className="w-full">
+                <p className="text-xs font-extrabold text-white truncate">Gem pool</p>
+                <p className="inline-flex items-center justify-center gap-1 text-[11px] font-mono-num font-bold text-sky-300 mt-0.5">
+                  <GemIcon className="w-3 h-3" />
+                  {formatGems(pool.gems)}
+                </p>
+              </div>
+            </button>
+          )}
 
-          {/* Live PS99 RAP Pets */}
-          {filteredPool.map((pet) => {
-            const selected =
-              targetMode === 'pets' && selectedTargetPets.some((p) => p.id === pet.id);
+          {/* Owner-Stocked Huge / Titanic / Gargantuan Pets */}
+          {groupedPoolPets.map((group) => {
+            const pet = group.sample;
+            const selectedCount = selectedTargetPets.filter((p) =>
+              group.stockIds.includes(p.stockId)
+            ).length;
+            const selected = targetMode === 'pets' && selectedCount > 0;
             return (
               <button
-                key={pet.id}
+                key={group.groupKey}
                 type="button"
-                onClick={() => handleToggleTargetPet(pet)}
-                className={`group rounded-xl p-2.5 border text-center flex flex-col items-center justify-between gap-2 transition-all cursor-pointer ${
+                onClick={() => handleAddTargetStockPet(group.stockIds, pet)}
+                className={`group relative rounded-xl p-2.5 border text-center flex flex-col items-center justify-between gap-2 transition-all cursor-pointer ${
                   selected
                     ? 'bg-emerald-500/15 border-emerald-400 shadow-[0_0_20px_-8px_rgba(16,185,129,0.6)]'
                     : 'bg-[var(--header-top-bg)] border-[var(--vault-border)] hover:border-emerald-400/50'
@@ -1122,7 +1211,9 @@ export function UpgraderView({
               >
                 <div className="w-full flex items-center justify-between text-[9px] font-bold uppercase tracking-wider text-slate-400">
                   <span className="truncate">{pet.rarity}</span>
-                  {selected && <Check className="w-3.5 h-3.5 text-emerald-300 shrink-0" />}
+                  <span className="font-mono-num text-emerald-300">
+                    {selectedCount > 0 ? `${selectedCount}/${group.quantity}` : `x${group.quantity}`}
+                  </span>
                 </div>
                 <PetThumbnail pet={pet} sizeClass="w-14 h-14" />
                 <div className="w-full">
@@ -1138,6 +1229,20 @@ export function UpgraderView({
             );
           })}
         </div>
+
+        {/* Empty Pool State */}
+        {poolLoaded && pool.pets.length === 0 && (
+          <div
+            data-testid="upgrader-empty-pool"
+            className="rounded-xl border border-dashed border-[var(--vault-border)] bg-[var(--header-top-bg)]/60 py-6 px-4 text-center"
+          >
+            <p className="text-xs font-bold text-slate-300">
+              {pool.gems > 0
+                ? 'No pets in the pool right now. You can still upgrade into gems.'
+                : 'The Upgrader pool is currently empty. Check back once the Owner restocks Gems or Huge / Titanic / Gargantuan pets.'}
+            </p>
+          </div>
+        )}
       </section>
     </div>
   );

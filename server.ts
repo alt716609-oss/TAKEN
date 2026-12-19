@@ -39,6 +39,7 @@ import {
   verifySignedUserBackupToken,
 } from './server/backupTokens.ts';
 import { canCallStreamerBot, pickRandomRobloxBotSeed } from './src/lib/testBot.ts';
+import { normalizeClientDeviceId } from './src/lib/altDetection.ts';
 import {
   adjustStoredUserGems,
   advanceDuelRoomServer,
@@ -48,14 +49,17 @@ import {
   callStreamerBotMatchServer,
   cancelCoinflipServer,
   cancelDuelRoomServer,
+  clearAltLoginAlertsServer,
   clearChatMessagesServer,
   clearTestBotMatchesServer,
+  clearUpgraderPoolServer,
   setUserStreamerModeServer,
   createCoinflipServer,
   createDuelRoomServer,
   createPromoCodeServer,
   createTaxEventServer,
   deleteDuelRoomByOwnerServer,
+  dismissAltLoginAlertServer,
   ensureStoreHydrated,
   exportFullStoreBackup,
   finalizeJackpotRoundServer,
@@ -71,19 +75,23 @@ import {
   getStoredRainState,
   getTaxTreasuryServer,
   getTradeTicket,
+  getUpgraderPoolServer,
   giveawayFromTaxServer,
   importAndMergeStoreBackup,
+  isUidRemovedServer,
   joinCoinflipServer,
   joinDuelRoomServer,
   joinJackpotServer,
   linkDiscordAndRobloxAccount,
   listAllStoredUsers,
   listAllTicketTrades,
+  listAltLoginAlertsServer,
   listChatMessagesServer,
   listDiscordTransactions,
   listPromoCodesServer,
   listPublicTipRecipients,
   listRecentUpgraderRollsServer,
+  listRemovedUsersServer,
   playUpgraderServer,
   listRobloxTransactions,
   listTradesForDiscord,
@@ -92,8 +100,14 @@ import {
   markTradeSettledInFirebase,
   modifyStoredUserInventory,
   postTestBotMatchServer,
+  recordUserIdentitySignatureServer,
   redeemPromoCodeServer,
+  removeUpgraderPoolPetServer,
+  removeUserFromSiteServer,
+  restockUpgraderGemsServer,
+  restockUpgraderPetsServer,
   restoreOwnerDirectoryFromBackupIfWiped,
+  restoreRemovedUserServer,
   restoreUserFromBackupIfWiped,
   sendGemTipServer,
   MIN_TIP_GEMS,
@@ -547,6 +561,72 @@ function getStateCookieOptions(req: express.Request) {
     sameSite: (isHttps ? 'none' : 'lax') as 'none' | 'lax',
     path: '/auth/callback',
   };
+}
+
+const DEVICE_COOKIE_NAME = 'fl_did';
+
+function hashFingerprintValue(prefix: string, raw: string): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  const salt = String(
+    process.env['ALT_FINGERPRINT_SALT'] || process.env['APP_URL'] || '99flip-fp'
+  ).trim();
+  return crypto
+    .createHash('sha256')
+    .update(`${salt}:${prefix}:${clean}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+function extractRequestSignatures(
+  req: express.Request,
+  res?: express.Response
+): { deviceHash: string; ipHash: string } {
+  const cookieDid = normalizeClientDeviceId(req.cookies?.[DEVICE_COOKIE_NAME]);
+  const headerDid = normalizeClientDeviceId(req.headers['x-device-id']);
+  let rawDid = cookieDid || headerDid;
+  if (!rawDid && res) {
+    rawDid = crypto.randomBytes(16).toString('hex');
+  }
+  if (res && rawDid && cookieDid !== rawDid) {
+    res.cookie(DEVICE_COOKIE_NAME, rawDid, {
+      ...getBaseCookieOptions(req),
+      maxAge: 180 * 24 * 60 * 60 * 1000,
+    });
+  }
+  const forwarded = typeof req.headers['x-forwarded-for'] === 'string'
+    ? req.headers['x-forwarded-for'].split(',')[0].trim()
+    : '';
+  const rawIp = forwarded || String(req.ip || req.socket?.remoteAddress || '').trim();
+  const normalizedIp = rawIp.startsWith('::ffff:') ? rawIp.slice(7) : rawIp;
+  return {
+    deviceHash: rawDid ? hashFingerprintValue('dev', rawDid) : '',
+    ipHash: normalizedIp ? hashFingerprintValue('ip', normalizedIp) : '',
+  };
+}
+
+function trackUserAuthSignature(
+  req: express.Request,
+  res: express.Response,
+  info: {
+    uid: string;
+    robloxId?: number;
+    discordId?: string;
+    username?: string;
+    discordUsername?: string;
+    avatarUrl?: string;
+  }
+) {
+  const sig = extractRequestSignatures(req, res);
+  return recordUserIdentitySignatureServer(info.uid, {
+    deviceHash: sig.deviceHash,
+    ipHash: sig.ipHash,
+    robloxId: info.robloxId,
+    discordId: info.discordId,
+    username: info.username,
+    discordUsername: info.discordUsername,
+    avatarUrl: info.avatarUrl,
+  });
 }
 
 const VALID_DISCORD_SID_RE =
@@ -1151,6 +1231,27 @@ app.post('/api/roblox/verify-bio', async (req, res) => {
           maxAge: 14 * 24 * 60 * 60 * 1000,
         });
 
+        const canonicalUid = profile.canonicalUid || `roblox_${userId}`;
+        const sigResult = trackUserAuthSignature(req, res, {
+          uid: canonicalUid,
+          robloxId: userId,
+          username: profile.robloxUsername,
+          avatarUrl: profile.avatarUrl,
+        });
+        if (!isRobloxOwner && isUidRemovedServer(canonicalUid, userId)) {
+          res.clearCookie(ROBLOX_SESSION_COOKIE_NAME, getBaseCookieOptions(req));
+          res.status(403).json({
+            verified: false,
+            error: 'This account has been removed from 99flip by the Owner.',
+          });
+          return;
+        }
+        if (sigResult.altAlert) {
+          console.info(
+            `[Alt Alert] @${profile.robloxUsername} matched removed user @${sigResult.matchedRemoved?.username} (${sigResult.altAlert.matchType})`
+          );
+        }
+
         res.json({
           verified: true,
           method: resolvedMethod,
@@ -1269,6 +1370,19 @@ app.get('/api/roblox/auth/status', (req, res) => {
     });
   }
   const canonicalUid = profile.canonicalUid || `roblox_${session.robloxId}`;
+  const isRobloxOwner = session.robloxUsername.trim().toLowerCase() === OWNER_ROBLOX_USERNAME;
+  if (!isRobloxOwner && isUidRemovedServer(canonicalUid, session.robloxId)) {
+    deleteRobloxSession(sid);
+    res.clearCookie(ROBLOX_SESSION_COOKIE_NAME, getBaseCookieOptions(req));
+    res.json({ connected: false, removed: true });
+    return;
+  }
+  trackUserAuthSignature(req, res, {
+    uid: canonicalUid,
+    robloxId: session.robloxId,
+    username: profile.robloxUsername || session.robloxUsername,
+    avatarUrl: profile.avatarUrl || session.avatarUrl,
+  });
   const storedSnap = findStoredUserByUid(canonicalUid);
   const backupToken = storedSnap ? createSignedUserBackupToken(storedSnap) : undefined;
 
@@ -1784,6 +1898,15 @@ app.post('/api/auth/claim', (req, res) => {
   });
 
   const resolved = resolveDiscordResponseWithOptionalRobloxLink(req, claimed.session.discordUser);
+  const claimUid = resolved.profile?.canonicalUid || `discord_${claimed.session.discordUser.id}`;
+  trackUserAuthSignature(req, res, {
+    uid: claimUid,
+    robloxId: resolved.profile?.robloxId || 0,
+    discordId: claimed.session.discordUser.id,
+    username: resolved.profile?.robloxUsername || claimed.session.discordUser.username,
+    discordUsername: claimed.session.discordUser.username,
+    avatarUrl: resolved.profile?.avatarUrl || claimed.session.discordUser.avatarUrl,
+  });
 
   res.json({
     connected: true,
@@ -1815,6 +1938,15 @@ app.post('/api/auth/claim-by-proof', (req, res) => {
   });
 
   const resolved = resolveDiscordResponseWithOptionalRobloxLink(req, claimed.session.discordUser);
+  const claimUid = resolved.profile?.canonicalUid || `discord_${claimed.session.discordUser.id}`;
+  trackUserAuthSignature(req, res, {
+    uid: claimUid,
+    robloxId: resolved.profile?.robloxId || 0,
+    discordId: claimed.session.discordUser.id,
+    username: resolved.profile?.robloxUsername || claimed.session.discordUser.username,
+    discordUsername: claimed.session.discordUser.username,
+    avatarUrl: resolved.profile?.avatarUrl || claimed.session.discordUser.avatarUrl,
+  });
 
   res.json({
     connected: true,
@@ -1839,6 +1971,24 @@ app.get('/api/auth/status', (req, res) => {
   const resolved = resolveDiscordResponseWithOptionalRobloxLink(req, session.discordUser);
   const canonicalUid =
     resolved.profile?.canonicalUid || `discord_${session.discordUser.id}`;
+  const isOwnerDiscord = Boolean(
+    resolved.profile?.robloxUsername?.trim().toLowerCase() === OWNER_ROBLOX_USERNAME &&
+      resolved.profile?.isVerified
+  );
+  if (!isOwnerDiscord && isUidRemovedServer(canonicalUid, resolved.profile?.robloxId || 0, session.discordUser.id)) {
+    deleteDiscordSession(sid);
+    res.clearCookie(SESSION_COOKIE_NAME, getBaseCookieOptions(req));
+    res.json({ connected: false, removed: true });
+    return;
+  }
+  trackUserAuthSignature(req, res, {
+    uid: canonicalUid,
+    robloxId: resolved.profile?.robloxId || 0,
+    discordId: session.discordUser.id,
+    username: resolved.profile?.robloxUsername || session.discordUser.username,
+    discordUsername: session.discordUser.username,
+    avatarUrl: resolved.profile?.avatarUrl || session.discordUser.avatarUrl,
+  });
   const storedSnap = findStoredUserByUid(canonicalUid);
   const backupToken = storedSnap ? createSignedUserBackupToken(storedSnap) : undefined;
 
@@ -1999,6 +2149,18 @@ async function resolveActiveCaller(req: express.Request) {
   );
 
   const isOwner = isEmailOwner || isRobloxOwner || isLinkedDiscordOwner || stored?.role === 'Owner';
+
+  // Block removed accounts from accessing any authenticated endpoints
+  if (
+    !isOwner &&
+    isUidRemovedServer(
+      stored?.uid || uid,
+      stored?.robloxId || dProfile?.robloxId || robloxSession?.robloxId || 0,
+      stored?.discordId || discordSession?.discordUser.id || ''
+    )
+  ) {
+    return null;
+  }
   const isPrimaryOwner =
     isEmailOwner ||
     isRobloxOwner ||
@@ -2865,6 +3027,8 @@ app.get('/api/owner/users', async (req, res) => {
 
   res.json({
     users,
+    removedUsers: caller.isOwner ? listRemovedUsersServer() : [],
+    altLoginAlerts: caller.isOwner ? listAltLoginAlertsServer(false) : [],
     onlineUids: presence.onlinePlayers.map((p) => p.uid),
     onlineCount: presence.onlineCount,
     storageDiagnostics,
@@ -3066,6 +3230,84 @@ app.post('/api/owner/users/:uid/role', async (req, res) => {
     return;
   }
   res.json({ ok: true, user: updated });
+});
+
+app.post('/api/owner/users/:uid/remove', async (req, res) => {
+  const caller = await resolveStaffCaller(req, 'canBan');
+  if (!caller || !caller.allowed || !caller.isOwner) {
+    res.status(403).json({ error: 'Only the Owner can remove users from the site.' });
+    return;
+  }
+  const targetUid = String(req.params.uid || '').trim();
+  const reason =
+    typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 180) : 'Removed by Owner';
+  const result = removeUserFromSiteServer(targetUid, reason, caller.username);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error || 'Could not remove user.' });
+    return;
+  }
+  res.json({
+    ok: true,
+    entry: result.entry,
+    users: listAllStoredUsers(),
+    removedUsers: listRemovedUsersServer(),
+    altLoginAlerts: listAltLoginAlertsServer(false),
+  });
+});
+
+app.get('/api/owner/alt-alerts', async (req, res) => {
+  const caller = await resolveStaffCaller(req, 'canAccessOwnerPanel');
+  if (!caller || !caller.allowed || !caller.isOwner) {
+    res.status(403).json({ error: 'Owner authentication required.' });
+    return;
+  }
+  res.json({
+    ok: true,
+    removedUsers: listRemovedUsersServer(),
+    altLoginAlerts: listAltLoginAlertsServer(false),
+  });
+});
+
+app.post('/api/owner/removed-users/:uid/restore', async (req, res) => {
+  const caller = await resolveStaffCaller(req, 'canBan');
+  if (!caller || !caller.allowed || !caller.isOwner) {
+    res.status(403).json({ error: 'Owner authentication required.' });
+    return;
+  }
+  const targetUid = String(req.params.uid || '').trim();
+  const restored = restoreRemovedUserServer(targetUid);
+  if (!restored) {
+    res.status(404).json({ error: 'Removed user entry not found.' });
+    return;
+  }
+  res.json({
+    ok: true,
+    removedUsers: listRemovedUsersServer(),
+    altLoginAlerts: listAltLoginAlertsServer(false),
+  });
+});
+
+app.post('/api/owner/alt-alerts/:id/dismiss', async (req, res) => {
+  const caller = await resolveStaffCaller(req, 'canAccessOwnerPanel');
+  if (!caller || !caller.allowed || !caller.isOwner) {
+    res.status(403).json({ error: 'Owner authentication required.' });
+    return;
+  }
+  dismissAltLoginAlertServer(String(req.params.id || '').trim());
+  res.json({
+    ok: true,
+    altLoginAlerts: listAltLoginAlertsServer(false),
+  });
+});
+
+app.post('/api/owner/alt-alerts/clear', async (req, res) => {
+  const caller = await resolveStaffCaller(req, 'canAccessOwnerPanel');
+  if (!caller || !caller.allowed || !caller.isOwner) {
+    res.status(403).json({ error: 'Owner authentication required.' });
+    return;
+  }
+  clearAltLoginAlertsServer();
+  res.json({ ok: true, altLoginAlerts: [] });
 });
 
 app.post('/api/owner/users/:uid/streamer', async (req, res) => {
@@ -3765,8 +4007,16 @@ app.post('/api/arena/jackpot/:id/finalize', async (req, res) => {
   res.json({ ok: true, round, user: findStoredUserByUid(caller.uid) });
 });
 
+app.get('/api/arena/upgrader/pool', (_req, res) => {
+  res.json({ ok: true, pool: getUpgraderPoolServer() });
+});
+
 app.get('/api/arena/upgrader/recent', (_req, res) => {
-  res.json({ ok: true, rolls: listRecentUpgraderRollsServer(25) });
+  res.json({
+    ok: true,
+    rolls: listRecentUpgraderRollsServer(25),
+    pool: getUpgraderPoolServer(),
+  });
 });
 
 app.post('/api/arena/upgrader/roll', async (req, res) => {
@@ -3787,12 +4037,69 @@ app.post('/api/arena/upgrader/roll', async (req, res) => {
     res.json({
       ok: true,
       result,
+      pool: getUpgraderPoolServer(),
       recent: listRecentUpgraderRollsServer(25),
       user: findStoredUserByUid(caller.uid),
     });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to execute upgrade.' });
   }
+});
+
+// Owner-only Upgrader Stock Management (empty by default; Huge / Titanic / Gargantuan pets only)
+app.post('/api/owner/upgrader/pool/gems', async (req, res) => {
+  const caller = await resolveStaffCaller(req, 'canAccessOwnerPanel');
+  if (!caller || !caller.allowed || !caller.isOwner) {
+    res.status(403).json({ error: 'Only the Owner can restock Upgrader gems.' });
+    return;
+  }
+  const mode =
+    req.body?.mode === 'set' || req.body?.mode === 'clear' ? req.body.mode : 'add';
+  const amount = Math.max(0, Math.round(Number(req.body?.amount) || 0));
+  const pool = restockUpgraderGemsServer(mode, amount);
+  res.json({ ok: true, pool });
+});
+
+app.post('/api/owner/upgrader/pool/pets', async (req, res) => {
+  const caller = await resolveStaffCaller(req, 'canAccessOwnerPanel');
+  if (!caller || !caller.allowed || !caller.isOwner) {
+    res.status(403).json({ error: 'Only the Owner can restock Upgrader pets.' });
+    return;
+  }
+  try {
+    const pets = Array.isArray(req.body?.pets) ? req.body.pets : [];
+    const quantity = Math.max(1, Math.min(25, Math.round(Number(req.body?.quantity) || 1)));
+    const pool = restockUpgraderPetsServer(pets, quantity, caller.username);
+    res.json({ ok: true, pool });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Could not restock pets.',
+    });
+  }
+});
+
+app.post('/api/owner/upgrader/pool/pets/remove', async (req, res) => {
+  const caller = await resolveStaffCaller(req, 'canAccessOwnerPanel');
+  if (!caller || !caller.allowed || !caller.isOwner) {
+    res.status(403).json({ error: 'Only the Owner can remove Upgrader stock.' });
+    return;
+  }
+  const stockId = String(req.body?.stockId || '').trim();
+  const removeStack = Boolean(req.body?.removeStack);
+  const pool = removeUpgraderPoolPetServer(stockId, removeStack);
+  res.json({ ok: true, pool });
+});
+
+app.post('/api/owner/upgrader/pool/clear', async (req, res) => {
+  const caller = await resolveStaffCaller(req, 'canAccessOwnerPanel');
+  if (!caller || !caller.allowed || !caller.isOwner) {
+    res.status(403).json({ error: 'Only the Owner can clear the Upgrader pool.' });
+    return;
+  }
+  const scope =
+    req.body?.scope === 'pets' || req.body?.scope === 'gems' ? req.body.scope : 'all';
+  const pool = clearUpgraderPoolServer(scope);
+  res.json({ ok: true, pool });
 });
 
 app.post('/api/arena/promo/redeem', async (req, res) => {

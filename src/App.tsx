@@ -403,8 +403,24 @@ export default function App() {
   }, [serverDirectoryUsers, user]);
 
   const buildAuthHeaders = useCallback(
-    async (extra: Record<string, string> = {}): Promise<Record<string, string>> =>
-      buildRobloxHeaders(buildDiscordHeaders(extra)),
+    async (extra: Record<string, string> = {}): Promise<Record<string, string>> => {
+      let deviceId = '';
+      try {
+        const key = '99flip_device_id';
+        const existing = window.localStorage.getItem(key);
+        if (existing && /^[a-zA-Z0-9_-]{12,96}$/.test(existing)) {
+          deviceId = existing;
+        } else {
+          const rand = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+          deviceId = rand.slice(0, 32);
+          window.localStorage.setItem(key, deviceId);
+        }
+      } catch {
+        // Ignore storage restrictions
+      }
+      const base = deviceId ? { ...extra, 'X-Device-Id': deviceId } : extra;
+      return buildRobloxHeaders(buildDiscordHeaders(base));
+    },
     []
   );
 
@@ -3300,6 +3316,9 @@ export default function App() {
               storageDiagnostics={storageDiagnostics}
               onExportBackup={handleExportBackup}
               onImportBackup={handleImportBackup}
+              onUserRemovedFromSite={(removedUid) => {
+                setServerDirectoryUsers((prev) => prev.filter((u) => u.uid !== removedUid));
+              }}
             />
           )}
         </main>
