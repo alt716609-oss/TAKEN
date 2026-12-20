@@ -16,7 +16,7 @@ import {
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
-import type { PetItem, SiteConfig, TradeRequest } from '../../types';
+import type { PetItem, PublicAutoBotStatus, SiteConfig, TradeRequest } from '../../types';
 import { DISCORD_INVITE_URL, formatGems } from '../../data/mockData';
 import type { DiscordSessionPayload } from '../../lib/discordOAuth';
 import {
@@ -94,8 +94,13 @@ export function DepositModal({
   const [lastTicketUrl, setLastTicketUrl] = useState<string | null>(null);
   const [lastTicketNotice, setLastTicketNotice] = useState<string | null>(null);
   const [autoBotMode, setAutoBotMode] = useState<'auto' | 'manual'>('manual');
+  const [botStatus, setBotStatus] = useState<PublicAutoBotStatus | null>(null);
+  const [depositMode, setDepositMode] = useState<'auto_choice' | 'auto_mail' | 'auto_trade'>('auto_choice');
+  const [copiedServerLink, setCopiedServerLink] = useState(false);
 
   const holderUsername = siteConfig.holderRobloxUsername?.trim() || 'littlechimp_og';
+  const liveServerJoinUrl = botStatus?.joinUrl || botStatus?.tradeServerUrl || siteConfig.tradeServerUrl || '';
+  const liveServerDeepLink = botStatus?.deepLinkUrl || null;
 
   useEffect(() => {
     if (!open) return;
@@ -105,17 +110,31 @@ export function DepositModal({
     }
 
     const fetchBotMode = () => {
-      fetch('/api/bot/public-status')
+      fetch('/api/bot/public-status', { cache: 'no-store' })
         .then((r) => r.json())
         .then((data) => {
-          if (active && (data?.mode === 'auto' || data?.mode === 'manual')) {
+          if (!active || !data) return;
+          if (data.mode === 'auto' || data.mode === 'manual') {
             setAutoBotMode(data.mode);
           }
+          setBotStatus({
+            isOnline: Boolean(data.isOnline),
+            mode: data.mode === 'auto' ? 'auto' : 'manual',
+            autoApproveDeposits: Boolean(data.autoApproveDeposits),
+            autoFulfillWithdrawals: Boolean(data.autoFulfillWithdrawals),
+            holderRobloxUsername: String(data.holderRobloxUsername || holderUsername),
+            activePlaceId: typeof data.activePlaceId === 'number' ? data.activePlaceId : null,
+            activeJobId: typeof data.activeJobId === 'string' ? data.activeJobId : null,
+            joinUrl: typeof data.joinUrl === 'string' ? data.joinUrl : null,
+            deepLinkUrl: typeof data.deepLinkUrl === 'string' ? data.deepLinkUrl : null,
+            tradeServerUrl: typeof data.tradeServerUrl === 'string' ? data.tradeServerUrl : '',
+            lastSeenAtMs: typeof data.lastSeenAtMs === 'number' ? data.lastSeenAtMs : null,
+          });
         })
         .catch(() => {});
     };
     fetchBotMode();
-    const botPoll = window.setInterval(fetchBotMode, 20_000);
+    const botPoll = window.setInterval(fetchBotMode, 10_000);
 
     if (siteConfig.holderRobloxUsername) {
       lookupRobloxAccount(siteConfig.holderRobloxUsername)
@@ -130,7 +149,7 @@ export function DepositModal({
       active = false;
       window.clearInterval(botPoll);
     };
-  }, [open, discordUsername, siteConfig.holderRobloxUsername]);
+  }, [open, discordUsername, siteConfig.holderRobloxUsername, holderUsername]);
 
   const filteredCatalog = useMemo(
     () => filterAndSortRapPets(liveRapPets, search, 'All').slice(0, 60),
@@ -208,11 +227,13 @@ export function DepositModal({
 
   const resetAndClose = () => {
     setStep('select');
+    setDepositMode('auto_choice');
     setMailSecondsLeft(DEPOSIT_MAIL_TIMER_SECONDS);
     setCheckingSecondsLeft(DEPOSIT_CHECKING_SECONDS);
     setTicketRequestDone(false);
     setLastTradeId(null);
     setCopiedUser(false);
+    setCopiedServerLink(false);
     onClose();
   };
 
@@ -220,6 +241,13 @@ export function DepositModal({
     navigator.clipboard?.writeText(holderUsername).catch(() => {});
     setCopiedUser(true);
     setTimeout(() => setCopiedUser(false), 2000);
+  };
+
+  const copyServerJoinLink = () => {
+    if (!liveServerJoinUrl) return;
+    navigator.clipboard?.writeText(liveServerJoinUrl).catch(() => {});
+    setCopiedServerLink(true);
+    setTimeout(() => setCopiedServerLink(false), 2000);
   };
 
   // 1 minute 15 seconds countdown timer during Step 2 (Mail to holder)
@@ -366,6 +394,156 @@ export function DepositModal({
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
             </div>
+          </div>
+        ) : autoBotMode === 'auto' && step === 'select' ? (
+          <div className="space-y-4">
+            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/35 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span>Auto-Deposit Bot is LIVE — No ticket needed!</span>
+              </div>
+              <span className="text-[11px] font-mono-num text-emerald-200">
+                @{holderUsername}
+              </span>
+            </div>
+
+            {depositMode === 'auto_choice' && (
+              <div className="space-y-3">
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setDepositMode('auto_mail')}
+                    className="text-left rounded-2xl bg-[#080c14] hover:bg-[#101829] border border-amber-500/35 p-4 space-y-2 transition-colors cursor-pointer"
+                  >
+                    <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-center">
+                      <Mail className="w-5 h-5 text-amber-300" />
+                    </div>
+                    <p className="text-sm font-bold text-white">PS99 Mailbox (Fastest)</p>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      Send Gems or Huge+ pets straight to <strong className="text-amber-300">@{holderUsername}</strong>. Balance credits automatically in ~5 seconds.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setDepositMode('auto_trade')}
+                    className="text-left rounded-2xl bg-[#080c14] hover:bg-[#101829] border border-sky-500/35 p-4 space-y-2 transition-colors cursor-pointer"
+                  >
+                    <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-400/35 flex items-center justify-center">
+                      <Gamepad2 className="w-5 h-5 text-sky-300" />
+                    </div>
+                    <p className="text-sm font-bold text-white">In-Game Trade</p>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      Join <strong className="text-sky-300">@{holderUsername}</strong>&apos;s live server and trade directly. Auto-accepts &amp; credits instantly.
+                    </p>
+                  </button>
+                </div>
+
+                <div className="rounded-xl bg-[#080c14] border border-white/[0.06] px-3.5 py-2.5 text-[11px] text-slate-400 text-center">
+                  Only <strong className="text-white">Huge, Titanic, and Gargantuan</strong> pets + <strong className="text-white">Gems</strong> are accepted.
+                </div>
+              </div>
+            )}
+
+            {depositMode === 'auto_mail' && (
+              <div className="space-y-4">
+                <button
+                  type="button"
+                  onClick={() => setDepositMode('auto_choice')}
+                  className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Choose another method</span>
+                </button>
+                <div className="rounded-2xl bg-[#080c14] border border-amber-500/35 p-5 text-center space-y-3">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-center mx-auto">
+                    <Mail className="w-6 h-6 text-amber-300" />
+                  </div>
+                  <h3 className="font-display text-lg font-bold text-white">
+                    Mail to @{holderUsername}
+                  </h3>
+                  <p className="text-xs text-slate-300 max-w-md mx-auto leading-relaxed">
+                    Send <strong className="text-white">Gems</strong> or <strong className="text-white">Huge, Titanic, or Gargantuan</strong> pets in Pet Simulator 99 Mailbox directly to <strong className="text-amber-300">@{holderUsername}</strong>. Your vault balance updates automatically in ~5 seconds!
+                  </p>
+                  <button
+                    type="button"
+                    onClick={copyHolderUsername}
+                    className="inline-flex items-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs px-5 py-2.5 rounded-xl cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>{copiedUser ? 'Copied!' : `Copy @${holderUsername}`}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {depositMode === 'auto_trade' && (
+              <div className="space-y-4">
+                <button
+                  type="button"
+                  onClick={() => setDepositMode('auto_choice')}
+                  className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Choose another method</span>
+                </button>
+                <div className="rounded-2xl bg-[#080c14] border border-sky-500/35 p-5 text-center space-y-3.5">
+                  <div className="w-12 h-12 rounded-2xl bg-sky-500/15 border border-sky-400/35 flex items-center justify-center mx-auto">
+                    <Gamepad2 className="w-6 h-6 text-sky-300" />
+                  </div>
+                  <div>
+                    <h3 className="font-display text-lg font-bold text-white">
+                      Join @{holderUsername}&apos;s Live Server
+                    </h3>
+                    <p className="text-xs text-slate-300 mt-1 max-w-md mx-auto leading-relaxed">
+                      Join the exact PS99 server where the Auto-Bot is standing, send a trade to <strong className="text-amber-300">@{holderUsername}</strong>, place your <strong className="text-white">Huge+ pets or Gems</strong>, and click Ready.
+                    </p>
+                  </div>
+
+                  {botStatus?.activeJobId && (
+                    <div className="inline-flex items-center gap-2 rounded-lg bg-[#0f1619] border border-[#24343c] px-3 py-1 text-[11px] font-mono-num text-emerald-300">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      <span>Live Server · {botStatus.activeJobId.slice(0, 8)}...</span>
+                    </div>
+                  )}
+
+                  {liveServerJoinUrl ? (
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <a
+                        href={liveServerJoinUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-2 bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs px-5 py-2.5 rounded-xl"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Join Bot&apos;s Server Now</span>
+                      </a>
+                      {liveServerDeepLink && (
+                        <a
+                          href={liveServerDeepLink}
+                          className="inline-flex items-center gap-1.5 bg-[#101724] hover:bg-[#172133] border border-sky-500/40 text-sky-300 text-xs font-semibold px-4 py-2.5 rounded-xl"
+                        >
+                          <Gamepad2 className="w-3.5 h-3.5" />
+                          <span>Launch Roblox App</span>
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={copyServerJoinLink}
+                        className="inline-flex items-center gap-1.5 bg-[#101724] hover:bg-[#172133] border border-slate-700 text-slate-200 text-xs font-semibold px-4 py-2.5 rounded-xl cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{copiedServerLink ? 'Link Copied!' : 'Copy Link'}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 px-4 py-2.5 text-xs text-amber-200">
+                      Waiting for the bot&apos;s next heartbeat (~12s)... You can also join <strong className="text-white">@{holderUsername}</strong> directly on Roblox.
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <>

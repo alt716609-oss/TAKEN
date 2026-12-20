@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertCircle, ArrowLeft, CheckCircle2, Download, Loader2, Package } from 'lucide-react';
 import type { PetItem, SiteConfig } from '../../types';
 import { formatGems } from '../../data/mockData';
@@ -8,6 +8,7 @@ import { ModalShell } from './ModalShell';
 export interface WithdrawResult {
   ok: boolean;
   error?: string;
+  autoFulfillQueued?: boolean;
 }
 
 interface WithdrawModalProps {
@@ -34,6 +35,26 @@ export function WithdrawModal({
   const [submitting, setSubmitting] = useState(false);
   const [doneText, setDoneText] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [autoWithdrawOnline, setAutoWithdrawOnline] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    const checkStatus = () => {
+      fetch('/api/bot/public-status', { cache: 'no-store' })
+        .then((r) => r.json())
+        .then((d) => {
+          if (active) setAutoWithdrawOnline(Boolean(d?.isOnline && d?.autoFulfillWithdrawals));
+        })
+        .catch(() => {});
+    };
+    checkStatus();
+    const timer = window.setInterval(checkStatus, 10_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [open]);
 
   const resetClose = () => {
     setMode('choose');
@@ -54,7 +75,9 @@ export function WithdrawModal({
         return;
       }
       setDoneText(
-        `Queued withdrawal of ${selectedPets.length} PS99 pet(s). Trade @${siteConfig.holderRobloxUsername} in PS99 to claim!`
+        res.autoFulfillQueued
+          ? `Auto-Withdraw queued for ${selectedPets.length} PS99 pet(s)! No ticket needed — check your PS99 Mailbox shortly.`
+          : `Queued withdrawal of ${selectedPets.length} PS99 pet(s). A Discord ticket was opened for manual fulfillment by @${siteConfig.holderRobloxUsername}.`
       );
       setMode('done');
     } finally {
@@ -77,7 +100,9 @@ export function WithdrawModal({
         return;
       }
       setDoneText(
-        `Queued ${formatGems(val)} Gems withdrawal. @${siteConfig.holderRobloxUsername} will fulfill your Roblox trade or mailbox delivery.`
+        res.autoFulfillQueued
+          ? `Auto-Withdraw queued for ${formatGems(val)} Gems! No ticket needed — our bot is mailing them to your PS99 Mailbox now.`
+          : `Queued ${formatGems(val)} Gems withdrawal. A Discord ticket was opened for manual delivery by @${siteConfig.holderRobloxUsername}.`
       );
       setMode('done');
     } finally {
@@ -90,10 +115,33 @@ export function WithdrawModal({
       open={open}
       onClose={resetClose}
       title="Withdraw from Vault"
-      subtitle={`Fulfilled by @${siteConfig.holderRobloxUsername} via Roblox trade queue.`}
+      subtitle={
+        autoWithdrawOnline
+          ? `Instant PS99 Mailbox Auto-Withdraw online (@${siteConfig.holderRobloxUsername}) — no ticket needed.`
+          : `Fulfilled by @${siteConfig.holderRobloxUsername} via manual ticket queue.`
+      }
       maxWidthClass="max-w-md"
     >
       <div className="p-6 space-y-3">
+        <div
+          className={`rounded-xl px-3.5 py-2 text-xs font-semibold flex items-center gap-2 border ${
+            autoWithdrawOnline
+              ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
+              : 'bg-amber-500/10 border-amber-500/35 text-amber-200'
+          }`}
+        >
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              autoWithdrawOnline ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+            }`}
+          />
+          <span>
+            {autoWithdrawOnline
+              ? 'Auto-Withdraw Bot Online — Instant Mailbox Delivery (No Ticket)'
+              : 'Manual Mode (Bot Offline) — Opens a Discord Ticket'}
+          </span>
+        </div>
+
         {errorMsg && (
           <div className="rounded-xl bg-rose-500/10 border border-rose-500/35 px-3.5 py-2.5 text-xs text-rose-300 flex items-start gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />

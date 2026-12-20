@@ -2215,7 +2215,7 @@ export default function App() {
     }
   };
 
-  const handleWithdrawGems = async (amount: number): Promise<{ ok: boolean; error?: string }> => {
+  const handleWithdrawGems = async (amount: number): Promise<{ ok: boolean; error?: string; autoFulfillQueued?: boolean }> => {
     if (!user || amount <= 0 || amount > user.gems) {
       return { ok: false, error: 'Insufficient Gems balance.' };
     }
@@ -2236,18 +2236,24 @@ export default function App() {
         holderRobloxUsername: siteConfig.holderRobloxUsername,
       }),
     });
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      const errorText = err.error || 'Could not queue withdrawal.';
+      const errorText = data.error || 'Could not queue withdrawal.';
       notify('Withdraw Failed', errorText);
       return { ok: false, error: errorText };
     }
+    const autoFulfillQueued = Boolean(data?.autoFulfillQueued);
     await refreshActiveSession();
-    notify('Withdrawal Queued', `Requested ${formatGems(rounded)} Gems from @${siteConfig.holderRobloxUsername}.`);
-    return { ok: true };
+    notify(
+      autoFulfillQueued ? 'Auto-Withdraw Queued' : 'Withdrawal Ticket Opened',
+      autoFulfillQueued
+        ? `Mailing ${formatGems(rounded)} Gems straight to your PS99 Mailbox — no ticket needed!`
+        : `Requested ${formatGems(rounded)} Gems from @${siteConfig.holderRobloxUsername}.`
+    );
+    return { ok: true, autoFulfillQueued };
   };
 
-  const handleWithdrawPets = async (petIds: string[]): Promise<{ ok: boolean; error?: string }> => {
+  const handleWithdrawPets = async (petIds: string[]): Promise<{ ok: boolean; error?: string; autoFulfillQueued?: boolean }> => {
     if (!user || petIds.length === 0) {
       return { ok: false, error: 'Select at least one pet from your Vault.' };
     }
@@ -2271,16 +2277,22 @@ export default function App() {
         holderRobloxUsername: siteConfig.holderRobloxUsername,
       }),
     });
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      const errorText = err.error || 'Could not queue withdrawal.';
+      const errorText = data.error || 'Could not queue withdrawal.';
       notify('Withdraw Failed', errorText);
       return { ok: false, error: errorText };
     }
+    const autoFulfillQueued = Boolean(data?.autoFulfillQueued);
     setSelectedPetIds([]);
     await refreshActiveSession();
-    notify('Pet Withdrawal Queued', `Trade @${siteConfig.holderRobloxUsername} in PS99 for ${withdrawn.length} pet(s).`);
-    return { ok: true };
+    notify(
+      autoFulfillQueued ? 'Auto-Withdraw Queued' : 'Pet Withdrawal Ticket Opened',
+      autoFulfillQueued
+        ? `Mailing ${withdrawn.length} pet(s) straight to your PS99 Mailbox — no ticket needed!`
+        : `Trade @${siteConfig.holderRobloxUsername} in PS99 for ${withdrawn.length} pet(s).`
+    );
+    return { ok: true, autoFulfillQueued };
   };
 
   const handleProcessTradeByOwner = async (

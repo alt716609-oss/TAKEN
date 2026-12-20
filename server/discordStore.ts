@@ -352,6 +352,8 @@ export interface StoredAutoBotSettings {
   maxAutoWithdrawGems: number;
   botSecret: string;
   lastSeenAtMs: number | null;
+  activePlaceId?: number | null;
+  activeJobId?: string | null;
   depositWebhookUrl?: string;
   depositChannelId?: string;
   lastAnnouncedOnline?: boolean;
@@ -2365,9 +2367,7 @@ export function findStoredUserByRobloxAccount(
   }
   if (cleanName) {
     const byUsername = all.find(
-      (u) =>
-        u.robloxUsername.trim().toLowerCase() === cleanName ||
-        u.displayName.trim().toLowerCase() === cleanName
+      (u) => u.robloxUsername.trim().replace(/^@+/, '').toLowerCase() === cleanName
     );
     if (byUsername) return byUsername;
   }
@@ -6100,6 +6100,35 @@ export function verifyAutoBotSecretServer(candidate: unknown): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
+function sanitizeRobloxPlaceId(raw: unknown): number | null {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return null;
+  const rounded = Math.floor(num);
+  return rounded > 0 && rounded <= Number.MAX_SAFE_INTEGER ? rounded : null;
+}
+
+function sanitizeRobloxJobId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!/^[a-zA-Z0-9-]{8,64}$/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function buildRobloxServerLinks(
+  placeId: number | null | undefined,
+  jobId: string | null | undefined
+): { joinUrl: string | null; deepLinkUrl: string | null } {
+  const safePlace = sanitizeRobloxPlaceId(placeId);
+  const safeJob = sanitizeRobloxJobId(jobId);
+  if (!safePlace || !safeJob) {
+    return { joinUrl: null, deepLinkUrl: null };
+  }
+  return {
+    joinUrl: `https://www.roblox.com/games/start?placeId=${safePlace}&gameInstanceId=${encodeURIComponent(safeJob)}`,
+    deepLinkUrl: `roblox://experiences/start?placeId=${safePlace}&gameInstanceId=${encodeURIComponent(safeJob)}`,
+  };
+}
+
 export function getAutoBotConfigServer(nowMs: number = Date.now()): AutoBotConfig {
   const settings = ensureAutoBotSettingsStore();
   const envSecret = (process.env['AUTO_BOT_SECRET'] || '').trim();
@@ -6121,6 +6150,9 @@ export function getAutoBotConfigServer(nowMs: number = Date.now()): AutoBotConfi
   const isOnline = Boolean(lastSeenAtMs && nowMs - lastSeenAtMs <= BOT_ONLINE_WINDOW_MS);
   const effectiveMode: 'auto' | 'manual' =
     settings.enabled && settings.autoApproveDeposits && isOnline ? 'auto' : 'manual';
+  const activePlaceId = isOnline ? sanitizeRobloxPlaceId(settings.activePlaceId) : null;
+  const activeJobId = isOnline ? sanitizeRobloxJobId(settings.activeJobId) : null;
+  const links = buildRobloxServerLinks(activePlaceId, activeJobId);
   return {
     enabled: settings.enabled,
     autoApproveDeposits: settings.autoApproveDeposits,
@@ -6130,12 +6162,47 @@ export function getAutoBotConfigServer(nowMs: number = Date.now()): AutoBotConfi
     lastSeenAtMs,
     isOnline,
     effectiveMode,
+    activePlaceId,
+    activeJobId,
+    activeJoinUrl: links.joinUrl,
+    activeDeepLinkUrl: links.deepLinkUrl,
     secretConfiguredViaEnv: Boolean(envSecret),
     hasSecret: Boolean(activeSecret),
     secretPreview: preview,
     depositWebhookConfigured: Boolean(activeWebhook),
     depositWebhookPreview: webhookPreview,
     depositChannelId: settings.depositChannelId || '',
+  };
+}
+
+export function getPublicAutoBotStatusServer(nowMs: number = Date.now()): {
+  isOnline: boolean;
+  mode: 'auto' | 'manual';
+  autoApproveDeposits: boolean;
+  autoFulfillWithdrawals: boolean;
+  holderRobloxUsername: string;
+  activePlaceId: number | null;
+  activeJobId: string | null;
+  joinUrl: string | null;
+  deepLinkUrl: string | null;
+  tradeServerUrl: string;
+  lastSeenAtMs: number | null;
+} {
+  const cfg = getAutoBotConfigServer(nowMs);
+  const site = getSiteConfigServer();
+  const isOnline = cfg.isOnline && cfg.enabled;
+  return {
+    isOnline,
+    mode: isOnline && cfg.autoApproveDeposits ? 'auto' : 'manual',
+    autoApproveDeposits: isOnline && cfg.autoApproveDeposits,
+    autoFulfillWithdrawals: isOnline && cfg.autoFulfillWithdrawals,
+    holderRobloxUsername: site.holderRobloxUsername || 'littlechimp_og',
+    activePlaceId: cfg.activePlaceId ?? null,
+    activeJobId: cfg.activeJobId ?? null,
+    joinUrl: cfg.activeJoinUrl ?? null,
+    deepLinkUrl: cfg.activeDeepLinkUrl ?? null,
+    tradeServerUrl: site.tradeServerUrl || '',
+    lastSeenAtMs: cfg.lastSeenAtMs,
   };
 }
 
@@ -6180,9 +6247,20 @@ export function rotateAutoBotSecretServer(): { secret: string; config: AutoBotCo
   };
 }
 
-export function recordAutoBotHeartbeatServer(nowMs: number = Date.now()): AutoBotConfig {
+export function recordAutoBotHeartbeatServer(
+  nowMs: number = Date.now(),
+  location?: { placeId?: unknown; jobId?: unknown }
+): AutoBotConfig {
   const settings = ensureAutoBotSettingsStore();
   settings.lastSeenAtMs = nowMs;
+  if (location) {
+    const safePlace = sanitizeRobloxPlaceId(location.placeId);
+    const safeJob = sanitizeRobloxJobId(location.jobId);
+    if (safePlace && safeJob) {
+      settings.activePlaceId = safePlace;
+      settings.activeJobId = safeJob;
+    }
+  }
   persistStore();
   return getAutoBotConfigServer(nowMs);
 }
@@ -6190,6 +6268,8 @@ export function recordAutoBotHeartbeatServer(nowMs: number = Date.now()): AutoBo
 export function setAutoBotOfflineServer(): AutoBotConfig {
   const settings = ensureAutoBotSettingsStore();
   settings.lastSeenAtMs = null;
+  settings.activePlaceId = null;
+  settings.activeJobId = null;
   persistStore();
   return getAutoBotConfigServer();
 }

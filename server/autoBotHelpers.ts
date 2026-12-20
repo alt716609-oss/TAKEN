@@ -17,6 +17,7 @@ import {
   type StoredPetItem,
 } from './discordStore.ts';
 import { loadFallbackPs99Catalog, slugifyPetId, type Ps99RapPet } from './ps99Catalog.ts';
+import { classifyUpgraderPetTier } from '../src/lib/upgraderPool.ts';
 
 export interface BotIncomingPetPayload {
   id?: string;
@@ -94,13 +95,28 @@ export function resolveBotIncomingPets(
 
   return rawPets.slice(0, 25).map((raw, idx) => {
     const rawName = String(raw?.name || '').trim().slice(0, 80) || 'PS99 Pet';
-    const lookupKey = normalizePetLookupName(rawName, raw?.variant);
-    const catalogMatch = byFullName.get(lookupKey) || byFullName.get(rawName.toLowerCase());
-    const displayName = catalogMatch?.name || (raw?.variant && raw.variant !== 'Normal' && !rawName.toLowerCase().startsWith(raw.variant.toLowerCase()) ? `${raw.variant} ${rawName}` : rawName);
+    const rawVar = String(raw?.variant || '').trim();
+    const lookupKey = normalizePetLookupName(rawName, rawVar);
+    // Try both "Golden Shiny X" and "Shiny Golden X" orderings since PS99 catalogs vary
+    const reversedVar = rawVar.toLowerCase().includes(' ')
+      ? rawVar.split(/\s+/).reverse().join(' ')
+      : '';
+    const altLookupKey = reversedVar ? normalizePetLookupName(rawName, reversedVar) : '';
+    const catalogMatch =
+      byFullName.get(lookupKey) ||
+      (altLookupKey ? byFullName.get(altLookupKey) : undefined) ||
+      byFullName.get(rawName.toLowerCase());
+    const displayName =
+      catalogMatch?.name ||
+      (rawVar &&
+      rawVar.toLowerCase() !== 'normal' &&
+      !rawName.toLowerCase().startsWith(rawVar.toLowerCase())
+        ? `${rawVar} ${rawName}`
+        : rawName);
     const rarity = catalogMatch?.rarity || inferPetRarityFromName(displayName, raw?.rarity);
     const value =
-      catalogMatch && catalogMatch.value > 0
-        ? catalogMatch.value
+      catalogMatch && Number.isFinite(catalogMatch.value) && catalogMatch.value > 0
+        ? Math.round(catalogMatch.value)
         : Math.max(0, Math.round(Number(raw?.value) || 0));
 
     return sanitizeStoredPet({
@@ -119,6 +135,95 @@ export function resolveBotIncomingPets(
               : '#a855f7',
     });
   });
+}
+
+export interface ValidateBotOfferResult {
+  ok: boolean;
+  accepted: boolean;
+  reason?: string;
+  acceptedGems: number;
+  acceptedPets: Array<{ name: string; rarity: PetRarity; value: number }>;
+  rejectedPets: Array<{ name: string; rarity: PetRarity; reason: string }>;
+  totalValue: number;
+}
+
+export function validateBotOfferServer(input: {
+  gemAmount?: number;
+  pets?: readonly BotIncomingPetPayload[];
+  catalog?: readonly Ps99RapPet[];
+}): ValidateBotOfferResult {
+  const rawGems = Number(input.gemAmount ?? 0);
+  const MAX_SINGLE_DEPOSIT_GEMS = 10_000_000_000_000;
+  if (!Number.isFinite(rawGems) || rawGems < 0 || rawGems > MAX_SINGLE_DEPOSIT_GEMS) {
+    return {
+      ok: true,
+      accepted: false,
+      reason: 'Invalid gem amount.',
+      acceptedGems: 0,
+      acceptedPets: [],
+      rejectedPets: [],
+      totalValue: 0,
+    };
+  }
+  const acceptedGems = Math.round(rawGems);
+  const resolved = resolveBotIncomingPets(input.pets, input.catalog);
+  const acceptedPets: Array<{ name: string; rarity: PetRarity; value: number }> = [];
+  const rejectedPets: Array<{ name: string; rarity: PetRarity; reason: string }> = [];
+
+  for (const pet of resolved) {
+    const tier = classifyUpgraderPetTier(pet.name, pet.rarity);
+    if (!tier) {
+      rejectedPets.push({
+        name: pet.name,
+        rarity: pet.rarity,
+        reason: 'Below Huge tier (only Huge, Titanic, and Gargantuan accepted).',
+      });
+      continue;
+    }
+    if (!Number.isFinite(pet.value) || pet.value <= 0) {
+      rejectedPets.push({
+        name: pet.name,
+        rarity: pet.rarity,
+        reason: 'Pet value could not be verified in the live catalog.',
+      });
+      continue;
+    }
+    acceptedPets.push({ name: pet.name, rarity: pet.rarity, value: pet.value });
+  }
+
+  if (rejectedPets.length > 0) {
+    return {
+      ok: true,
+      accepted: false,
+      reason: rejectedPets[0].reason,
+      acceptedGems,
+      acceptedPets,
+      rejectedPets,
+      totalValue: acceptedGems + acceptedPets.reduce((sum, p) => sum + p.value, 0),
+    };
+  }
+
+  const totalValue = acceptedGems + acceptedPets.reduce((sum, p) => sum + p.value, 0);
+  if (acceptedGems <= 0 && acceptedPets.length === 0) {
+    return {
+      ok: true,
+      accepted: false,
+      reason: 'Offer is empty (send Gems or Huge+ pets).',
+      acceptedGems: 0,
+      acceptedPets: [],
+      rejectedPets: [],
+      totalValue: 0,
+    };
+  }
+
+  return {
+    ok: true,
+    accepted: true,
+    acceptedGems,
+    acceptedPets,
+    rejectedPets: [],
+    totalValue,
+  };
 }
 
 export function processAutoDepositFromBotServer(input: AutoDepositBotInput): AutoDepositBotResult {
@@ -410,15 +515,26 @@ export function buildPs99LuauAutoBotScript(params: {
   const cleanHolder = String(params.holderRobloxUsername || 'littlechimp_og').replace(/"/g, '\\"');
 
   return `--[[
-  99flip PS99 Auto-Deposit & Auto-Withdraw Bot — ULTRA-OPTIMIZED (Zero-Lag Edition)
+  99flip PS99 Auto-Deposit & Auto-Withdrawal Bot — SOLARA DIRECT-REMOTE EDITION
   --------------------------------------------------------------------------------
-  Run this script while logged into your Holder Roblox account (@${cleanHolder}) inside PS99.
-  - Ultra Potato Mode: Disables 3D rendering, caps FPS to 5, mutes audio, strips heavy effects.
-  - Anti-AFK: Prevents Roblox 20-minute idle kicks automatically.
-  - Discord Embeds: Your server posts rich Titanic / Huge / Gargantuan embeds WITH pictures
-    automatically (no webhook URL ever exposed inside this script).
-  - Auto Manual Fallback: When you close Roblox or shut down your PC, the site automatically
-    switches back to Manual Ticket Mode within 45s (or instantly via _G.__99flipStopAutoBot()).
+  Execute this script while logged into your Holder Roblox account (@${cleanHolder}) inside PS99.
+
+  What's fixed & built in:
+  - Solara Direct-Remote: Calls ReplicatedStorage.Network remotes directly (InvokeServer/FireServer)
+    so Mailbox AND In-Game Trades work even when Solara cannot require() encrypted PS99 modules!
+  - Instant Heartbeat FIRST: Connects to your site immediately before loading optional modules.
+  - Full Mailbox Reading & Claiming: Supports all PS99 Inbox/Item/Currency shapes, tries both
+    { uuid } and raw uuid on Mailbox: Claim, and logs inbox counts in F9!
+  - Live In-Game Trade Auto-Accept: Hooks Trading: Request/Created/Updated/SetItem/SetReady/Closed,
+    falls back to clicking the Accept popup GUI button, verifies Huge+ & Gems, and confirms cleanly!
+  - Retry Deposit Queue: If a deposit is claimed in-game while the API blips or before the player
+    signs in, it retries automatically every 10s instead of dropping their balance!
+  - Auto-Withdraw via Mailbox: Fulfills pending Gem & Pet withdrawals with NO ticket needed when online.
+  - Ultra Potato Mode + Anti-AFK + Auto Manual Fallback (switches back within 45s or via _G.__99flipStopAutoBot()).
+  - Rich Discord Embeds: Sent securely by your server with real PS99 pet pictures (no webhook leak in Lua!).
+
+  Tip: Press F9 in Roblox to watch live [99flip AutoBot] logs!
+  Run _G.__99flipSet3DRender(true) to see your screen, or _G.__99flipStopAutoBot() to stop cleanly.
 ]]
 
 if _G.__99flipAutoBotRunning then
@@ -428,22 +544,41 @@ if _G.__99flipAutoBotRunning then
 end
 _G.__99flipAutoBotRunning = true
 
+if type(_G.__99flipConns) == "table" then
+    for _, c in ipairs(_G.__99flipConns) do
+        pcall(function() c:Disconnect() end)
+    end
+end
+_G.__99flipConns = {}
+
+local function trackConn(conn)
+    if conn then table.insert(_G.__99flipConns, conn) end
+    return conn
+end
+
 local CONFIG = {
     API_BASE = "${cleanBase}",
     BOT_SECRET = "${cleanSecret}",
     HOLDER_USERNAME = "${cleanHolder}",
 
-    -- Performance / Anti-Lag Settings (uses ~0-2% GPU on most PCs!)
-    ULTRA_POTATO_MODE = true,       -- Turns off 3D rendering + strips particles/shadows/audio
-    TARGET_FPS_CAP = 5,             -- 5 FPS is plenty for Mailbox API & keeps CPU near idle
-    ANTI_AFK_ENABLED = true,        -- Prevents 20-minute Roblox idle disconnects
-
-    -- Sync Settings
-    POLL_INTERVAL_SECONDS = 6,      -- Low-overhead mailbox check every 6s
-    HEARTBEAT_INTERVAL_SECONDS = 15,-- Keeps Auto Mode active (offline after 45s -> Manual Mode)
+    -- Feature toggles
     AUTO_DEPOSIT_ENABLED = true,
+    AUTO_TRADE_ENABLED = true,
     AUTO_WITHDRAW_ENABLED = true,
-    MAX_SEEN_CACHE = 400,           -- Prevents RAM growth over multi-day uptime
+
+    -- Performance / Ultra Potato Mode (keeps PC near idle!)
+    ULTRA_POTATO_MODE = true,
+    DISABLE_3D_RENDERING = true,   -- Toggle anytime with _G.__99flipSet3DRender(true/false)
+    TARGET_FPS_CAP = 5,            -- 5 FPS is plenty for Mailbox/Trade APIs
+    MUTE_AUDIO = true,
+    ANTI_AFK_ENABLED = true,
+
+    -- Sync timings
+    ACTIVE_POLL_SECONDS = 2,
+    IDLE_POLL_SECONDS = 5,
+    HEARTBEAT_INTERVAL_SECONDS = 12,
+    RETRY_DEPOSIT_SECONDS = 10,
+    MAX_SEEN_CACHE = 400,
 }
 
 local Players = game:GetService("Players")
@@ -451,62 +586,125 @@ local HttpService = game:GetService("HttpService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
 local SoundService = game:GetService("SoundService")
 local VirtualUser = game:GetService("VirtualUser")
 
 local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 
-local httpRequest = (syn and syn.request)
-    or (http and http.request)
-    or http_request
-    or (fluxus and fluxus.request)
-    or request
+-- Solara / multi-executor HTTP detection
+local httpRequest = nil
+pcall(function()
+    httpRequest = request
+        or http_request
+        or (http and http.request)
+        or (syn and syn.request)
+        or (fluxus and fluxus.request)
+end)
 
-if not httpRequest then
-    error("[99flip AutoBot] Your executor does not support HTTP requests (request / http_request / syn.request).")
+if type(httpRequest) ~= "function" then
+    error("[99flip AutoBot] Your executor does not expose request / http_request.")
 end
 
--- === ULTRA-OPTIMIZED POTATO MODE (Runs once, zero loop overhead) ===
-local function enableUltraPotatoMode()
-    if not CONFIG.ULTRA_POTATO_MODE then return end
+local lastApiTouch = 0
 
-    -- 1. Cap FPS drastically if executor supports setfpscap
-    if type(setfpscap) == "function" then
-        pcall(setfpscap, CONFIG.TARGET_FPS_CAP)
+local function apiCall(method, path, bodyTable)
+    local url = CONFIG.API_BASE:gsub("/+$", "") .. path
+    local payload = {
+        Url = url,
+        Method = method,
+        Headers = {
+            ["Content-Type"] = "application/json",
+            ["x-bot-secret"] = CONFIG.BOT_SECRET,
+            ["User-Agent"] = "99flip-AutoBot/2.0",
+        },
+    }
+    if bodyTable ~= nil then
+        payload.Body = HttpService:JSONEncode(bodyTable)
     end
 
-    -- 2. Disable 3D scene rendering (massive GPU/CPU drop!)
-    pcall(function()
-        RunService:Set3dRenderingEnabled(false)
-    end)
+    local ok, res = pcall(function() return httpRequest(payload) end)
+    if not ok or type(res) ~= "table" then
+        warn(string.format("[99flip AutoBot] HTTP failed (%s %s): %s", method, path, tostring(res)))
+        return false, 0, { error = tostring(res) }
+    end
 
-    -- 3. Drop global graphics quality & silence audio
+    local status = tonumber(res.StatusCode or res.Status or res.status_code) or 0
+    local bodyStr = type(res.Body) == "string" and res.Body or ""
+    local decoded = nil
+    if #bodyStr > 0 then
+        pcall(function() decoded = HttpService:JSONDecode(bodyStr) end)
+    end
+    local success = (status >= 200 and status < 300) or (status == 0 and res.Success == true)
+    if success then
+        lastApiTouch = os.clock()
+    elseif path == "/api/bot/heartbeat" then
+        local preview = string.sub(bodyStr:gsub("[%r%n]+", " "), 1, 140)
+        if string.find(string.lower(preview), "<!doctype html") or string.find(string.lower(preview), "<html") then
+            warn(string.format("[99flip AutoBot] Heartbeat blocked (HTTP %d): %s returned an HTML page instead of JSON. Copy the script from your PUBLIC site URL!", status, CONFIG.API_BASE))
+        else
+            warn(string.format("[99flip AutoBot] Heartbeat rejected (HTTP %d) -> %s", status, preview ~= "" and preview or "empty response"))
+        end
+    end
+    return success, status, decoded
+end
+
+local function sendHeartbeat(logOnOk)
+    local ok, status, resp = apiCall("POST", "/api/bot/heartbeat", {
+        holderUsername = LocalPlayer.Name,
+        placeId = tonumber(game.PlaceId) or 0,
+        jobId = tostring(game.JobId or ""),
+    })
+    if ok and logOnOk then
+        print(string.format("[99flip AutoBot] Heartbeat OK (HTTP %d) — Site is now ONLINE for @%s!", status, LocalPlayer.Name))
+    end
+    return ok, status, resp
+end
+
+-- 1) HEARTBEAT FIRST so site flips ONLINE immediately even on Solara!
+print(string.format("[99flip AutoBot] Connecting to %s as @%s (PlaceId=%s)...", CONFIG.API_BASE, LocalPlayer.Name, tostring(game.PlaceId)))
+sendHeartbeat(true)
+
+task.spawn(function()
+    while _G.__99flipAutoBotRunning do
+        task.wait(CONFIG.HEARTBEAT_INTERVAL_SECONDS)
+        if not _G.__99flipAutoBotRunning then break end
+        if os.clock() - lastApiTouch >= (CONFIG.HEARTBEAT_INTERVAL_SECONDS - 1) then
+            pcall(sendHeartbeat, false)
+        end
+    end
+end)
+
+-- 2) 3D Render toggle + Ultra Potato Mode (zero loop overhead)
+_G.__99flipSet3DRender = function(enabled)
+    pcall(function() RunService:Set3dRenderingEnabled(enabled == true) end)
+end
+
+task.spawn(function()
+    if not CONFIG.ULTRA_POTATO_MODE then return end
+    if type(setfpscap) == "function" and CONFIG.TARGET_FPS_CAP and CONFIG.TARGET_FPS_CAP > 0 then
+        pcall(setfpscap, CONFIG.TARGET_FPS_CAP)
+    end
     pcall(function()
         settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
         settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level04
     end)
-    pcall(function()
-        UserSettings():GetService("UserGameSettings").MasterVolume = 0
-    end)
-    pcall(function()
-        SoundService.RespectFilteringEnabled = false
-    end)
-
-    -- 4. Disable heavy lighting & post-processing effects
+    if CONFIG.MUTE_AUDIO then
+        pcall(function() UserSettings():GetService("UserGameSettings").MasterVolume = 0 end)
+        pcall(function() SoundService.RespectFilteringEnabled = false end)
+    end
     pcall(function()
         Lighting.GlobalShadows = false
         Lighting.FogEnd = 9e9
         Lighting.Brightness = 0
         for _, child in ipairs(Lighting:GetChildren()) do
-            if child:IsA("PostEffect") or child:IsA("Sky") or child:IsA("Atmosphere") then
-                child:Destroy()
+            if child:IsA("PostEffect") or child:IsA("Sky") or child:IsA("Atmosphere") or child:IsA("Clouds") then
+                pcall(function() child.Enabled = false end)
             end
         end
     end)
-
-    -- 5. Strip Terrain water animations
     pcall(function()
-        local terrain = workspace:FindFirstChildOfClass("Terrain")
+        local terrain = Workspace:FindFirstChildOfClass("Terrain")
         if terrain then
             terrain.WaterWaveSize = 0
             terrain.WaterWaveSpeed = 0
@@ -514,18 +712,11 @@ local function enableUltraPotatoMode()
             terrain.WaterTransparency = 0
         end
     end)
-
-    -- 6. Strip particles, trails, beams, fire, smoke & decals once in chunks (no lag spike)
-    task.spawn(function()
-        local count = 0
-        for _, obj in ipairs(workspace:GetDescendants()) do
-            if obj:IsA("ParticleEmitter")
-                or obj:IsA("Trail")
-                or obj:IsA("Beam")
-                or obj:IsA("Fire")
-                or obj:IsA("Smoke")
-                or obj:IsA("Sparkles")
-            then
+    local count = 0
+    pcall(function()
+        for _, obj in ipairs(Workspace:GetDescendants()) do
+            if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam")
+                or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
                 obj.Enabled = false
             elseif obj:IsA("Decal") or obj:IsA("Texture") then
                 obj.Transparency = 1
@@ -535,185 +726,751 @@ local function enableUltraPotatoMode()
                 obj.CastShadow = false
             end
             count += 1
-            if count % 400 == 0 then
-                task.wait()
-            end
+            if count % 400 == 0 then task.wait() end
         end
-        pcall(function()
-            if type(collectgarbage) == "function" then
-                collectgarbage("collect")
-            end
-        end)
     end)
-
-    -- 7. Compact lightweight overlay label so you can tell the bot is alive
+    if CONFIG.DISABLE_3D_RENDERING then
+        _G.__99flipSet3DRender(false)
+    end
     pcall(function()
-        local coreGui = game:GetService("CoreGui")
-        local existing = coreGui:FindFirstChild("__99flipAutoBotHud")
-        if existing then existing:Destroy() end
-        local gui = Instance.new("ScreenGui")
-        gui.Name = "__99flipAutoBotHud"
-        gui.IgnoreGuiInset = true
-        gui.ResetOnSpawn = false
-        local bg = Instance.new("Frame")
-        bg.Size = UDim2.fromScale(1, 1)
-        bg.BackgroundColor3 = Color3.fromRGB(6, 10, 18)
-        bg.BorderSizePixel = 0
-        bg.Parent = gui
-        local label = Instance.new("TextLabel")
-        label.Size = UDim2.new(1, -40, 0, 90)
-        label.Position = UDim2.new(0, 20, 0.5, -45)
-        label.BackgroundTransparency = 1
-        label.Font = Enum.Font.GothamBold
-        label.TextColor3 = Color3.fromRGB(52, 211, 153)
-        label.TextSize = 18
-        label.TextWrapped = true
-        label.Text = "99flip Auto-Deposit Bot ACTIVE (@" .. LocalPlayer.Name .. ")\\n3D Rendering OFF • " .. tostring(CONFIG.TARGET_FPS_CAP) .. " FPS Cap • Close Roblox to return to Manual Mode"
-        label.Parent = bg
-        gui.Parent = coreGui
+        if type(collectgarbage) == "function" then collectgarbage("collect") end
     end)
-end
+end)
 
-enableUltraPotatoMode()
-
--- === ANTI-AFK (Prevents 20-minute kick) ===
+-- 3) Anti-AFK (prevents 20-min idle kicks)
 if CONFIG.ANTI_AFK_ENABLED then
-    LocalPlayer.Idled:Connect(function()
-        pcall(function()
-            VirtualUser:CaptureController()
-            VirtualUser:ClickButton2(Vector2.new())
-        end)
+    pcall(function()
+        trackConn(LocalPlayer.Idled:Connect(function()
+            pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new())
+            end)
+        end))
     end)
 end
 
--- === WAIT FOR PS99 MODULES ===
-local Library = ReplicatedStorage:WaitForChild("Library", 20)
-local Network = require(Library.Client.Network)
-local Save = require(Library.Client.Save)
+-- 4) DIRECT ReplicatedStorage.Network remotes (100% Solara-safe, NO require required!)
+local NetFolder = ReplicatedStorage:FindFirstChild("Network") or ReplicatedStorage:WaitForChild("Network", 12)
+if NetFolder then
+    print("[99flip AutoBot] Direct ReplicatedStorage.Network connected (Solara mode active)!")
+else
+    warn("[99flip AutoBot] WARNING: ReplicatedStorage.Network not found yet!")
+end
 
+-- Optional module fallbacks (safely wrapped in pcall so Solara NEVER hangs/crashes)
+local Library = ReplicatedStorage:FindFirstChild("Library")
+local NetworkMod, SaveMod, DirectoryMod, TradingCmds, RAPCmds = nil, nil, nil, nil, nil
+
+local function tryLoadOptionalModules()
+    if not Library then Library = ReplicatedStorage:FindFirstChild("Library") end
+    if not Library then return end
+    if not NetworkMod then pcall(function() NetworkMod = require(Library.Client.Network) end) end
+    if not SaveMod then pcall(function() SaveMod = require(Library.Client.Save) end) end
+    if not DirectoryMod then pcall(function() DirectoryMod = require(Library.Directory) end) end
+    if not TradingCmds then pcall(function() TradingCmds = require(Library.Client.TradingCmds) end) end
+    if not RAPCmds then pcall(function() RAPCmds = require(Library.Client.RAPCmds) end) end
+end
+tryLoadOptionalModules()
+
+print(string.format(
+    "[99flip AutoBot] Modules -> Network=%s Save=%s Directory=%s TradingCmds=%s RAPCmds=%s",
+    tostring(NetworkMod ~= nil), tostring(SaveMod ~= nil), tostring(DirectoryMod ~= nil),
+    tostring(TradingCmds ~= nil), tostring(RAPCmds ~= nil)
+))
+
+if NetFolder then
+    local foundRemotes = {}
+    for _, ch in ipairs(NetFolder:GetChildren()) do
+        if string.find(ch.Name, "^Trading:") or string.find(ch.Name, "^Mailbox:") then
+            local shortType = ch:IsA("RemoteFunction") and "RF" or (ch:IsA("RemoteEvent") and "RE" or ch.ClassName)
+            table.insert(foundRemotes, ch.Name .. "[" .. shortType .. "]")
+        end
+    end
+    table.sort(foundRemotes)
+    print("[99flip AutoBot] PS99 Remotes -> " .. (#foundRemotes > 0 and table.concat(foundRemotes, ", ") or "NONE FOUND"))
+end
+
+local function getRemote(name)
+    if not NetFolder then NetFolder = ReplicatedStorage:FindFirstChild("Network") end
+    return NetFolder and NetFolder:FindFirstChild(name) or nil
+end
+
+local function invokeNet(name, ...)
+    local args = table.pack(...)
+    local remote = getRemote(name)
+    if remote then
+        if remote:IsA("RemoteFunction") then
+            return pcall(function()
+                return remote:InvokeServer(table.unpack(args, 1, args.n))
+            end)
+        elseif remote:IsA("RemoteEvent") then
+            local ok = pcall(function()
+                remote:FireServer(table.unpack(args, 1, args.n))
+            end)
+            return ok, ok
+        end
+    end
+    if NetworkMod and type(NetworkMod.Invoke) == "function" then
+        return pcall(function()
+            return NetworkMod.Invoke(name, table.unpack(args, 1, args.n))
+        end)
+    end
+    return false, "Remote not found: " .. tostring(name)
+end
+
+-- Bounded dedup caches + retry queue so NO claimed deposit is ever lost!
 local seenMailIds = {}
-local seenOrder = {}
+local seenMailOrder = {}
+local seenTradeIds = {}
+local seenTradeOrder = {}
+local pendingDepositQueue = {}
+local lastRetryTick = 0
 
-local function markMailSeen(uuid)
-    if seenMailIds[uuid] then return end
-    seenMailIds[uuid] = true
-    table.insert(seenOrder, uuid)
-    if #seenOrder > CONFIG.MAX_SEEN_CACHE then
-        local oldest = table.remove(seenOrder, 1)
-        if oldest then seenMailIds[oldest] = nil end
+local function markBounded(map, order, key)
+    if not key or key == "" or map[key] then return end
+    map[key] = true
+    table.insert(order, key)
+    while #order > CONFIG.MAX_SEEN_CACHE do
+        local oldest = table.remove(order, 1)
+        if oldest then map[oldest] = nil end
     end
 end
 
-local function apiCall(method, path, bodyTable)
-    local payload = {
-        Url = CONFIG.API_BASE .. path,
-        Method = method,
-        Headers = {
-            ["Content-Type"] = "application/json",
-            ["x-bot-secret"] = CONFIG.BOT_SECRET,
-        },
-    }
-    if bodyTable ~= nil then
-        payload.Body = HttpService:JSONEncode(bodyTable)
+local function submitDepositWithRetry(payload)
+    local apiOk, status, resp = apiCall("POST", "/api/bot/auto-deposit", payload)
+    if apiOk then
+        local newBal = resp and resp.newBalanceGems
+        print(string.format(
+            "[99flip AutoBot] CREDITED %s deposit from @%s (+%s gems, %d pet(s)%s)!",
+            tostring(payload.source or "mailbox"),
+            tostring(payload.robloxUsername or payload.robloxId),
+            tostring(resp and resp.creditedGems or payload.gemAmount or 0),
+            tonumber(resp and resp.creditedPetsCount or #(payload.pets or {})) or 0,
+            newBal ~= nil and (", newBal=" .. tostring(newBal)) or ""
+        ))
+        return true
     end
+    -- Queue for automatic retry (e.g. transient error or player hasn't signed in yet)
+    local extId = tostring(payload.externalId or "")
+    if extId ~= "" then
+        pendingDepositQueue[extId] = payload
+    end
+    warn(string.format(
+        "[99flip AutoBot] Auto-deposit API error (%d) for @%s -> %s (queued for retry!)",
+        status, tostring(payload.robloxUsername or payload.robloxId), tostring(resp and resp.error)
+    ))
+    return false
+end
 
-    local ok, res = pcall(function()
-        return httpRequest(payload)
-    end)
-    if not ok or not res then
-        return false, 0, { error = tostring(res) }
+local function flushPendingDepositQueue()
+    local now = os.clock()
+    if (now - lastRetryTick) < CONFIG.RETRY_DEPOSIT_SECONDS then return false end
+    lastRetryTick = now
+    local worked = false
+    for extId, payload in pairs(pendingDepositQueue) do
+        if not _G.__99flipAutoBotRunning then break end
+        local apiOk, status, resp = apiCall("POST", "/api/bot/auto-deposit", payload)
+        if apiOk then
+            pendingDepositQueue[extId] = nil
+            worked = true
+            print(string.format("[99flip AutoBot] RETRY CREDITED %s for @%s!", extId, tostring(payload.robloxUsername or payload.robloxId)))
+        elseif status == 400 then
+            -- Permanent bad payload, drop from retry loop
+            pendingDepositQueue[extId] = nil
+            warn(string.format("[99flip AutoBot] Dropped invalid deposit %s (HTTP 400): %s", extId, tostring(resp and resp.error)))
+        else
+            warn(string.format("[99flip AutoBot] Retry pending for %s (HTTP %d): %s", extId, status, tostring(resp and resp.error)))
+        end
     end
-
-    local status = tonumber(res.StatusCode or res.Status) or 0
-    local decoded = nil
-    if type(res.Body) == "string" and #res.Body > 0 then
-        pcall(function()
-            decoded = HttpService:JSONDecode(res.Body)
-        end)
-    end
-    return (status >= 200 and status < 300), status, decoded
+    return worked
 end
 
 local function parseVariantLabel(pt, sh)
     local parts = {}
-    if pt == 1 then
-        table.insert(parts, "Golden")
-    elseif pt == 2 then
-        table.insert(parts, "Rainbow")
-    end
-    if sh then
-        table.insert(parts, "Shiny")
-    end
-    if #parts == 0 then
-        return "Normal"
-    end
-    return table.concat(parts, " ")
+    if pt == 1 then table.insert(parts, "Golden")
+    elseif pt == 2 then table.insert(parts, "Rainbow") end
+    if sh then table.insert(parts, "Shiny") end
+    return #parts == 0 and "Normal" or table.concat(parts, " ")
 end
 
-local function processMailboxDeposits()
-    if not CONFIG.AUTO_DEPOSIT_ENABLED then return end
+local function extractPetData(rawItem)
+    if type(rawItem) ~= "table" then return nil end
+    local d = rawItem.data or rawItem._data or rawItem
+    if type(d) ~= "table" then return nil end
+    local petId = tostring(d.id or d.Id or d.Name or d.name or "")
+    if petId == "" then return nil end
+    return {
+        id = petId,
+        pt = tonumber(d.pt or d.PT or 0) or 0,
+        sh = (d.sh == true or d.SH == true),
+        am = math.max(1, math.floor(tonumber(d._am or d.Amount or 1) or 1)),
+        raw = d,
+    }
+end
 
-    local ok, inbox = pcall(function()
-        return Network.Invoke("Mailbox: Get")
+local function isHugeOrBetterPet(petInfo)
+    if type(petInfo) ~= "table" then return false end
+    local lowerId = string.lower(tostring(petInfo.id or ""))
+    if string.find(lowerId, "gargantuan") or string.find(lowerId, "titanic") or string.find(lowerId, "huge") then
+        return true
+    end
+    if DirectoryMod and DirectoryMod.Pets and petInfo.id ~= "" then
+        local entry = DirectoryMod.Pets[petInfo.id]
+        if type(entry) == "table" and (entry.gargantuan == true or entry.titanic == true or entry.huge == true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function getLocalPetRapValue(petInfo)
+    if not RAPCmds or type(petInfo) ~= "table" then return 0 end
+    local ok, val = pcall(function()
+        if type(RAPCmds.Get) == "function" then
+            return RAPCmds.Get({ Class = { Name = "Pet" }, _data = petInfo.raw or petInfo })
+        end
+        return 0
     end)
+    if ok and type(val) == "number" and val > 0 then
+        return math.floor(val)
+    end
+    return 0
+end
+
+local function validateOfferWithServer(pets, diamonds)
+    local ok, status, resp = apiCall("POST", "/api/bot/validate-offer", {
+        gemAmount = diamonds,
+        pets = pets,
+    })
+    if not ok or type(resp) ~= "table" then
+        return false, string.format("Server value check failed (HTTP %d)", status)
+    end
+    if resp.accepted == true then return true, resp end
+    return false, tostring(resp.reason or "Rejected (Huge+ only)")
+end
+
+local function resolvePlayer(p)
+    if typeof(p) == "Instance" and p:IsA("Player") then return p end
+    if type(p) == "number" then return Players:GetPlayerByUserId(p) end
+    if type(p) == "string" then return Players:FindFirstChild(p) end
+    return nil
+end
+
+-- 5) MAILBOX AUTO-CHECK & CLAIM (Direct remote, tries {uuid} AND raw uuid, retries API failures!)
+local lastMailCount = -1
+
+local function processMailboxDeposits()
+    if not CONFIG.AUTO_DEPOSIT_ENABLED then return false end
+    local ok, inbox = invokeNet("Mailbox: Get")
     if not ok or type(inbox) ~= "table" then
-        return
+        return false
     end
 
-    local mailList = inbox.Inbox or inbox
-    if type(mailList) ~= "table" then return end
+    local mailList = inbox.Inbox or inbox.inbox or inbox
+    if type(mailList) ~= "table" then return false end
 
-    for _, mail in pairs(mailList) do
-        local mailUuid = tostring(mail.uuid or mail.UUID or mail.id or "")
-        if mailUuid ~= "" and not seenMailIds[mailUuid] then
-            local senderName = tostring(mail.Sender or mail.SenderName or mail.From or "")
-            local senderId = tonumber(mail.SenderId or mail.FromUserId or 0) or 0
-            local diamonds = math.max(0, math.floor(tonumber(mail.Diamonds or mail.Gems or 0) or 0))
-            local pets = {}
+    local count = 0
+    for _ in pairs(mailList) do count += 1 end
+    if count ~= lastMailCount then
+        lastMailCount = count
+        print(string.format("[99flip AutoBot] Mailbox checked -> %d mail item(s) in inbox", count))
+    end
 
-            if type(mail.Item) == "table" and (mail.ItemType == "Pet" or mail.Category == "Pet") then
-                local itemData = mail.Item.data or mail.Item
-                table.insert(pets, {
-                    name = tostring(itemData.id or itemData.Name or "Unknown Pet"),
-                    variant = parseVariantLabel(tonumber(itemData.pt or 0) or 0, itemData.sh == true),
-                })
-            end
+    local didWork = false
+    for mapKey, mail in pairs(mailList) do
+        if not _G.__99flipAutoBotRunning then break end
+        if type(mail) == "table" then
+            local mailUuid = tostring(mail.uuid or mail.UUID or mail.id or mail.Uid or mapKey or "")
+            if mailUuid ~= "" and not seenMailIds[mailUuid] then
+                local senderName = tostring(mail.Sender or mail.SenderName or mail.From or mail.from or "")
+                local senderId = tonumber(mail.SenderId or mail.FromUserId or mail.senderId or 0) or 0
+                if senderName == "" and senderId > 0 then
+                    local plr = Players:GetPlayerByUserId(senderId)
+                    if plr then senderName = plr.Name end
+                end
 
-            if (diamonds > 0 or #pets > 0) and (senderName ~= "" or senderId > 0) then
-                -- Claim in-game mail first so we never credit an uncollected/invalid gift
-                local claimOk, claimRes = pcall(function()
-                    return Network.Invoke("Mailbox: Claim", { mailUuid })
-                end)
+                local diamonds = math.max(0, math.floor(tonumber(mail.Diamonds or mail.Gems or mail.diamonds or 0) or 0))
+                local pets = {}
+                local hasLowTierPet = false
 
-                if claimOk and claimRes ~= false then
-                    markMailSeen(mailUuid)
-                    local apiOk, status, resp = apiCall("POST", "/api/bot/auto-deposit", {
-                        externalId = "mail_" .. mailUuid,
-                        robloxId = senderId,
-                        robloxUsername = senderName,
-                        gemAmount = diamonds,
-                        pets = pets,
-                        source = "mailbox",
-                    })
-                    if apiOk then
-                        print(string.format("[99flip AutoBot] Credited deposit from @%s (Discord embed sent!)", senderName))
+                local item = mail.Item or mail.item
+                local itemClass = ""
+                if type(item) == "table" then
+                    itemClass = string.lower(tostring(item.class or (type(item.Class) == "table" and item.Class.Name) or mail.ItemType or mail.Category or ""))
+                end
+
+                if type(item) == "table" and itemClass == "currency" then
+                    local d = item.data or item._data or item
+                    if string.lower(tostring(d.id or "")) == "diamonds" then
+                        diamonds += math.max(0, math.floor(tonumber(d._am or d.Amount or 0) or 0))
+                    end
+                elseif type(item) == "table" and (itemClass == "pet" or itemClass == "") then
+                    local petInfo = extractPetData(item)
+                    if petInfo then
+                        local variant = parseVariantLabel(petInfo.pt, petInfo.sh)
+                        local fullLabel = variant ~= "Normal" and (variant .. " " .. petInfo.id) or petInfo.id
+                        print(string.format("[99flip AutoBot] Detected mail pet from @%s: %s", senderName, fullLabel))
+                        if not isHugeOrBetterPet(petInfo) then
+                            hasLowTierPet = true
+                        else
+                            table.insert(pets, {
+                                name = petInfo.id,
+                                variant = variant,
+                                value = getLocalPetRapValue(petInfo),
+                            })
+                        end
+                    end
+                end
+
+                if hasLowTierPet and diamonds <= 0 then
+                    markBounded(seenMailIds, seenMailOrder, mailUuid)
+                    warn(string.format("[99flip AutoBot] SKIPPED mail %s from @%s (pet lower than Huge)", mailUuid, senderName))
+                elseif (diamonds > 0 or #pets > 0) and (senderName ~= "" or senderId > 0) then
+                    -- Try PS99 Mailbox: Claim with { uuid } first, then raw uuid fallback
+                    local claimOk, claimRes = invokeNet("Mailbox: Claim", { mailUuid })
+                    if not claimOk or (claimRes ~= true and type(claimRes) ~= "table") then
+                        claimOk, claimRes = invokeNet("Mailbox: Claim", mailUuid)
+                    end
+
+                    if claimOk and (claimRes == true or type(claimRes) == "table") then
+                        didWork = true
+                        markBounded(seenMailIds, seenMailOrder, mailUuid)
+                        submitDepositWithRetry({
+                            externalId = "mail_" .. mailUuid,
+                            robloxId = senderId,
+                            robloxUsername = senderName,
+                            gemAmount = diamonds,
+                            pets = pets,
+                            source = "mailbox",
+                        })
+                        task.wait(0.25)
                     else
-                        warn(string.format("[99flip AutoBot] Auto-deposit API error (%d) for @%s: %s",
-                            status, senderName, tostring(resp and resp.error)))
+                        warn(string.format("[99flip AutoBot] Mailbox: Claim failed for %s -> %s", mailUuid, tostring(claimRes)))
                     end
                 end
             end
         end
     end
+    return didWork
 end
 
-local function findPetUidForWithdrawal(targetPet)
-    local saveData = Save.Get()
-    local inv = saveData and saveData.Inventory and saveData.Inventory.Pet
-    if type(inv) ~= "table" then return nil end
+-- 6) LIVE IN-GAME TRADE AUTO-ACCEPT, READ PET, VERIFY, READY & CONFIRM
+local directTradeState = nil
+local pendingTradeSenders = {}
+local lastAcceptAttempt = {}
+local activeTradeCache = nil
 
+local function tryClickTradeAcceptGui(senderName)
+    local clicked = false
+    local pgui = LocalPlayer:FindFirstChild("PlayerGui")
+    if not pgui then return false end
+    local lowerSender = string.lower(tostring(senderName or ""))
+    pcall(function()
+        for _, inst in ipairs(pgui:GetDescendants()) do
+            if (inst:IsA("TextButton") or inst:IsA("ImageButton")) and inst.Visible then
+                local label = ""
+                if inst:IsA("TextButton") then label = string.lower(tostring(inst.Text or "")) end
+                local txtChild = inst:FindFirstChildWhichIsA("TextLabel", true)
+                if label == "" and txtChild then label = string.lower(tostring(txtChild.Text or "")) end
+                if label == "accept" or label == "yes" or string.find(label, "^accept") then
+                    local anc = inst.Parent
+                    local isTradePrompt = false
+                    for _ = 1, 6 do
+                        if not anc then break end
+                        local an = string.lower(anc.Name or "")
+                        if string.find(an, "trade") or string.find(an, "request") or string.find(an, "notif")
+                            or string.find(an, "prompt") or string.find(an, "popup") or string.find(an, "dialog")
+                            or string.find(an, "message") then
+                            isTradePrompt = true
+                        end
+                        if lowerSender ~= "" then
+                            for _, sub in ipairs(anc:GetDescendants()) do
+                                if sub:IsA("TextLabel") and string.find(string.lower(tostring(sub.Text or "")), lowerSender, 1, true) then
+                                    isTradePrompt = true
+                                    break
+                                end
+                            end
+                        end
+                        if isTradePrompt then break end
+                        anc = anc.Parent
+                    end
+                    if isTradePrompt then
+                        if type(firesignal) == "function" then
+                            pcall(firesignal, inst.Activated)
+                            pcall(firesignal, inst.MouseButton1Click)
+                            clicked = true
+                        elseif type(getconnections) == "function" then
+                            for _, conn in ipairs(getconnections(inst.Activated)) do
+                                pcall(function() conn:Fire() end)
+                                clicked = true
+                            end
+                            for _, conn in ipairs(getconnections(inst.MouseButton1Click)) do
+                                pcall(function() conn:Fire() end)
+                                clicked = true
+                            end
+                        end
+                        if clicked then
+                            print(string.format("[99flip AutoBot] Clicked Trade Accept GUI for @%s!", tostring(senderName)))
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end)
+    return clicked
+end
+
+local function acceptTradeFrom(sender)
+    local plr = resolvePlayer(sender)
+    if not plr or plr == LocalPlayer then return false end
+    local uid = plr.UserId
+    local now = os.clock()
+    if lastAcceptAttempt[uid] and (now - lastAcceptAttempt[uid]) < 5 then return false end
+    lastAcceptAttempt[uid] = now
+
+    print(string.format("[99flip AutoBot] Incoming trade request from @%s (UserId=%d) -> ACCEPTING!", plr.Name, uid))
+
+    if TradingCmds and type(TradingCmds.Request) == "function" then
+        local okC, r1 = pcall(function() return TradingCmds.Request(plr) end)
+        if okC and r1 ~= false then return true end
+    end
+
+    for _, rName in ipairs({ "Trading: AcceptRequest", "Trading: Accept", "Trading: AcceptTrade" }) do
+        if getRemote(rName) then
+            local okA, r1 = invokeNet(rName, plr)
+            if okA and r1 ~= false then return true end
+            local okA2, r1b = invokeNet(rName, uid)
+            if okA2 and r1b ~= false then return true end
+        end
+    end
+
+    local ok, r1 = invokeNet("Trading: Request", plr)
+    if ok and r1 == true then return true end
+    local okU, u1 = invokeNet("Trading: Request", uid)
+    if okU and u1 == true then return true end
+
+    if tryClickTradeAcceptGui(plr.Name) then return true end
+    return ok and r1 ~= false
+end
+
+local function hookDirectTradingEvents()
+    local evReq = getRemote("Trading: Request")
+    if evReq and evReq:IsA("RemoteEvent") then
+        trackConn(evReq.OnClientEvent:Connect(function(sender)
+            pcall(function()
+                local plr = resolvePlayer(sender)
+                if plr and plr ~= LocalPlayer and CONFIG.AUTO_TRADE_ENABLED then
+                    pendingTradeSenders[plr] = true
+                    task.defer(function()
+                        acceptTradeFrom(plr)
+                        pendingTradeSenders[plr] = nil
+                    end)
+                end
+            end)
+        end))
+    end
+
+    local evCreated = getRemote("Trading: Created")
+    if evCreated and evCreated:IsA("RemoteEvent") then
+        trackConn(evCreated.OnClientEvent:Connect(function(state)
+            pcall(function()
+                if type(state) == "table" then
+                    directTradeState = state
+                    print(string.format("[99flip AutoBot] Trade CREATED (id=%s)", tostring(state._id)))
+                end
+            end)
+        end))
+    end
+
+    for _, updName in ipairs({ "Trading: Updated", "Trading: SetState", "Trading: State" }) do
+        local evUpdated = getRemote(updName)
+        if evUpdated and evUpdated:IsA("RemoteEvent") then
+            trackConn(evUpdated.OnClientEvent:Connect(function(state)
+                pcall(function()
+                    if type(state) == "table" then directTradeState = state end
+                end)
+            end))
+        end
+    end
+
+    for _, clsName in ipairs({ "Trading: Closed", "Trading: Destroyed" }) do
+        local evClosed = getRemote(clsName)
+        if evClosed and evClosed:IsA("RemoteEvent") then
+            trackConn(evClosed.OnClientEvent:Connect(function(tradeId, completed)
+                pcall(function()
+                    print(string.format("[99flip AutoBot] Trade CLOSED (id=%s, completed=%s)", tostring(tradeId), tostring(completed)))
+                    if activeTradeCache and activeTradeCache.confirmed and activeTradeCache.tradeId ~= "" and not seenTradeIds[activeTradeCache.tradeId] then
+                        if completed ~= false then
+                            local done = activeTradeCache
+                            activeTradeCache = nil
+                            markBounded(seenTradeIds, seenTradeOrder, done.tradeId)
+                            task.spawn(function()
+                                submitDepositWithRetry({
+                                    externalId = "trade_" .. done.tradeId,
+                                    robloxId = tonumber(done.robloxId) or 0,
+                                    robloxUsername = tostring(done.robloxUsername or ""),
+                                    gemAmount = done.diamonds,
+                                    pets = done.pets,
+                                    source = "trade",
+                                })
+                            end)
+                        end
+                    end
+                    directTradeState = nil
+                    activeTradeCache = nil
+                end)
+            end))
+        end
+    end
+
+    local evItem = getRemote("Trading: SetItem")
+    if evItem and evItem:IsA("RemoteEvent") then
+        trackConn(evItem.OnClientEvent:Connect(function(tradeId, userId, className, uid, itemData, counter)
+            pcall(function()
+                if type(tradeId) == "table" then directTradeState = tradeId; return end
+                if directTradeState and tostring(directTradeState._id) == tostring(tradeId) then
+                    if counter ~= nil then directTradeState._counter = counter end
+                    directTradeState._items = directTradeState._items or {}
+                    local players = directTradeState._players or {}
+                    local idx = nil
+                    for i, p in ipairs(players) do
+                        local plr = resolvePlayer(p)
+                        if (plr and plr.UserId == tonumber(userId)) or tonumber(p) == tonumber(userId) then idx = i; break end
+                    end
+                    if idx then
+                        directTradeState._items[idx] = directTradeState._items[idx] or {}
+                        directTradeState._items[idx][className] = directTradeState._items[idx][className] or {}
+                        if itemData == nil then directTradeState._items[idx][className][uid] = nil
+                        else directTradeState._items[idx][className][uid] = itemData end
+                    end
+                end
+            end)
+        end))
+    end
+
+    local evReady = getRemote("Trading: SetReady")
+    if evReady and evReady:IsA("RemoteEvent") then
+        trackConn(evReady.OnClientEvent:Connect(function(tradeId, userId, isReady, counter)
+            pcall(function()
+                if type(tradeId) == "table" then directTradeState = tradeId; return end
+                if directTradeState and tostring(directTradeState._id) == tostring(tradeId) then
+                    if counter ~= nil then directTradeState._counter = counter end
+                    directTradeState._ready = directTradeState._ready or {}
+                    local players = directTradeState._players or {}
+                    for i, p in ipairs(players) do
+                        local plr = resolvePlayer(p)
+                        if (plr and plr.UserId == tonumber(userId)) or tonumber(p) == tonumber(userId) then
+                            directTradeState._ready[i] = (isReady == true)
+                            break
+                        end
+                    end
+                end
+            end)
+        end))
+    end
+end
+pcall(hookDirectTradingEvents)
+
+local function getActiveTradeState()
+    if TradingCmds and type(TradingCmds.GetState) == "function" then
+        local ok, st = pcall(function() return TradingCmds.GetState() end)
+        if ok and type(st) == "table" then return st end
+    end
+    return directTradeState
+end
+
+local function sendTradeReady(state)
+    local counter = state._counter
+    if TradingCmds and type(TradingCmds.SetReady) == "function" then
+        local okC, r1 = pcall(function() return TradingCmds.SetReady(true) end)
+        if okC and r1 ~= false then return true end
+    end
+    local ok, res = false, nil
+    if counter ~= nil then ok, res = invokeNet("Trading: SetReady", state._id, true, counter) end
+    if not ok or res == false then ok, res = invokeNet("Trading: SetReady", state._id, true) end
+    return ok and res ~= false
+end
+
+local function sendTradeConfirm(state)
+    local counter = state._counter
+    if TradingCmds and type(TradingCmds.SetConfirmed) == "function" then
+        local okC, r1 = pcall(function() return TradingCmds.SetConfirmed(true) end)
+        if okC and r1 ~= false then return true end
+    end
+    local ok, res = false, nil
+    if counter ~= nil then ok, res = invokeNet("Trading: SetConfirmed", state._id, true, counter) end
+    if not ok or res == false then ok, res = invokeNet("Trading: SetConfirmed", state._id, true) end
+    if not ok or res == false then ok, res = invokeNet("Trading: Confirm", state._id, counter) end
+    return ok and res ~= false
+end
+
+local function sendTradeDecline(state)
+    if TradingCmds and type(TradingCmds.Decline) == "function" then
+        local okC = pcall(function() return TradingCmds.Decline() end)
+        if okC then return true end
+    end
+    local ok = invokeNet("Trading: Decline", state._id)
+    return ok
+end
+
+local function buildOfferSnapshot(tradeState)
+    local players = tradeState._players or {}
+    local p1 = resolvePlayer(players[1])
+    local p2 = resolvePlayer(players[2])
+    local myIdx = (p1 == LocalPlayer) and 1 or ((p2 == LocalPlayer) and 2 or nil)
+    if not myIdx then return nil end
+    local otherIdx = myIdx == 1 and 2 or 1
+    local otherPlayer = myIdx == 1 and p2 or p1
+    if not otherPlayer then return nil end
+
+    local items = tradeState._items or {}
+    local myItems = items[myIdx] or {}
+    local otherItems = items[otherIdx] or {}
+
+    for _, bucket in pairs(myItems) do
+        if type(bucket) == "table" and next(bucket) ~= nil then
+            return { invalid = true, reason = "Bot never offers items in a deposit trade." }
+        end
+    end
+
+    local diamonds = 0
+    local pets = {}
+    local fpParts = { tostring(tradeState._id or "") }
+
+    local currencyBucket = otherItems.Currency or {}
+    if type(currencyBucket) == "table" then
+        for _, entry in pairs(currencyBucket) do
+            local d = type(entry) == "table" and (entry.data or entry._data or entry) or nil
+            if type(d) == "table" and string.lower(tostring(d.id or "")) == "diamonds" then
+                diamonds += math.max(0, math.floor(tonumber(d._am or d.Amount or 0) or 0))
+            end
+        end
+    end
+    table.insert(fpParts, "d:" .. tostring(diamonds))
+
+    local petBucket = otherItems.Pet or {}
+    if type(petBucket) == "table" then
+        for uid, entry in pairs(petBucket) do
+            local petInfo = extractPetData(entry)
+            if petInfo then
+                local variant = parseVariantLabel(petInfo.pt, petInfo.sh)
+                local fullLabel = variant ~= "Normal" and (variant .. " " .. petInfo.id) or petInfo.id
+                if not isHugeOrBetterPet(petInfo) then
+                    return { invalid = true, reason = "Rejected pet lower than Huge: " .. fullLabel }
+                end
+                table.insert(pets, {
+                    name = petInfo.id,
+                    variant = variant,
+                    value = getLocalPetRapValue(petInfo),
+                })
+                table.insert(fpParts, tostring(uid) .. ":" .. fullLabel)
+            end
+        end
+    end
+
+    for cat, bucket in pairs(otherItems) do
+        if cat ~= "Pet" and cat ~= "Currency" and type(bucket) == "table" and next(bucket) ~= nil then
+            return { invalid = true, reason = "Only Gems and Huge+ pets are accepted (got " .. tostring(cat) .. ")." }
+        end
+    end
+
+    table.sort(fpParts)
+    return {
+        invalid = false,
+        tradeId = tostring(tradeState._id or ""),
+        otherPlayer = otherPlayer,
+        otherIdx = otherIdx,
+        myIdx = myIdx,
+        diamonds = diamonds,
+        pets = pets,
+        fingerprint = table.concat(fpParts, "|"),
+    }
+end
+
+local function processIncomingTrade()
+    if not CONFIG.AUTO_TRADE_ENABLED then return false end
+    local state = getActiveTradeState()
+
+    if type(state) ~= "table" then
+        for plr in pairs(pendingTradeSenders) do
+            pendingTradeSenders[plr] = nil
+            acceptTradeFrom(plr)
+            return true
+        end
+        if TradingCmds and type(TradingCmds.GetRequests) == "function" then
+            local okReq, requests = pcall(function() return TradingCmds.GetRequests() end)
+            if okReq and type(requests) == "table" then
+                for sender, isIncoming in pairs(requests) do
+                    if isIncoming then
+                        acceptTradeFrom(sender)
+                        return true
+                    end
+                end
+            end
+        end
+        -- Fallback GUI scan if a trade popup appeared without firing Trading: Request
+        tryClickTradeAcceptGui("")
+        return false
+    end
+
+    local snap = buildOfferSnapshot(state)
+    if not snap then return false end
+    if snap.invalid then
+        warn("[99flip AutoBot] DECLINING trade: " .. tostring(snap.reason))
+        activeTradeCache = nil
+        sendTradeDecline(state)
+        return true
+    end
+    if snap.diamonds <= 0 and #snap.pets == 0 then return true end
+
+    local readyMap = state._ready or {}
+    if readyMap[snap.otherIdx] == true then
+        if not activeTradeCache or activeTradeCache.fingerprint ~= snap.fingerprint then
+            local okVal, valRes = validateOfferWithServer(snap.pets, snap.diamonds)
+            if not okVal then
+                warn(string.format("[99flip AutoBot] DECLINING offer from @%s: %s", snap.otherPlayer.Name, tostring(valRes)))
+                activeTradeCache = nil
+                sendTradeDecline(state)
+                return true
+            end
+            activeTradeCache = {
+                tradeId = snap.tradeId,
+                fingerprint = snap.fingerprint,
+                robloxId = snap.otherPlayer.UserId,
+                robloxUsername = snap.otherPlayer.Name,
+                diamonds = snap.diamonds,
+                pets = snap.pets,
+                confirmed = false,
+            }
+        end
+
+        if readyMap[snap.myIdx] ~= true then
+            sendTradeReady(state)
+        else
+            local recheck = buildOfferSnapshot(state)
+            if recheck and not recheck.invalid and recheck.fingerprint == activeTradeCache.fingerprint then
+                activeTradeCache.confirmed = true
+                sendTradeConfirm(state)
+            else
+                activeTradeCache = nil
+                invokeNet("Trading: SetReady", state._id, false)
+            end
+        end
+    else
+        activeTradeCache = nil
+        if readyMap[snap.myIdx] == true then
+            invokeNet("Trading: SetReady", state._id, false)
+        end
+    end
+    return true
+end
+
+-- 7) AUTO-WITHDRAWAL (Direct Mailbox: Send — NO ticket created when bot is online!)
+local function findPetUidForWithdrawal(cachedInv, targetPet)
+    if type(cachedInv) ~= "table" then return nil end
     local wantFull = string.lower(tostring(targetPet.name or ""))
-    for uid, petObj in pairs(inv) do
+    for uid, petObj in pairs(cachedInv) do
         if type(petObj) == "table" and not petObj.lk then
             local baseId = tostring(petObj.id or "")
             local varLabel = parseVariantLabel(tonumber(petObj.pt or 0) or 0, petObj.sh == true)
@@ -726,112 +1483,131 @@ local function findPetUidForWithdrawal(targetPet)
     return nil
 end
 
+local function findDiamondsUid(saveData)
+    local currInv = saveData and saveData.Inventory and saveData.Inventory.Currency
+    if type(currInv) ~= "table" then return nil end
+    for uid, entry in pairs(currInv) do
+        if type(entry) == "table" and string.lower(tostring(entry.id or "")) == "diamonds" then
+            return uid
+        end
+    end
+    return nil
+end
+
+local withdrawalRetryAt = {}
+local lastWithdrawCheck = 0
+
 local function processPendingWithdrawals()
-    if not CONFIG.AUTO_WITHDRAW_ENABLED then return end
+    if not CONFIG.AUTO_WITHDRAW_ENABLED then return false end
+    local now = os.clock()
+    if (now - lastWithdrawCheck) < 6 then return false end
+    lastWithdrawCheck = now
 
     local ok, _, data = apiCall("GET", "/api/bot/withdrawals/pending")
-    if not ok or type(data) ~= "table" or type(data.withdrawals) ~= "table" then
-        return
+    if not ok or type(data) ~= "table" or type(data.withdrawals) ~= "table" or #data.withdrawals == 0 then
+        return false
     end
+
+    local saveData, petInv, didAny = nil, nil, false
 
     for _, trade in ipairs(data.withdrawals) do
         if not _G.__99flipAutoBotRunning then break end
-
         local tradeId = tostring(trade.id or "")
         local targetUser = tostring(trade.robloxUsername or "")
-        if tradeId ~= "" and targetUser ~= "" then
+        if tradeId ~= "" and targetUser ~= "" and not (withdrawalRetryAt[tradeId] and os.clock() < withdrawalRetryAt[tradeId]) then
             local claimedOk = apiCall("POST", "/api/bot/withdrawals/" .. tradeId .. "/claim", {})
             if claimedOk then
+                didAny = true
                 local sentSuccess = false
                 local errReason = "Delivery failed"
+
+                if not saveData and SaveMod then
+                    pcall(function() saveData = SaveMod.Get() end)
+                    petInv = saveData and saveData.Inventory and saveData.Inventory.Pet
+                end
 
                 if trade.type == "withdraw_gems" then
                     local amount = math.max(0, math.floor(tonumber(trade.gemAmount) or 0))
                     if amount > 0 then
-                        local mailOk, mailRes = pcall(function()
-                            return Network.Invoke("Mailbox: Send", targetUser, "99flip Withdrawal #" .. string.sub(tradeId, -6), "Currency", "Diamonds", amount)
-                        end)
-                        if mailOk and mailRes ~= false then
+                        local diamondUid = findDiamondsUid(saveData) or "Diamonds"
+                        local mailOk, mailRes, mailErr = invokeNet("Mailbox: Send", targetUser, "99flip Withdrawal #" .. string.sub(tradeId, -6), "Currency", diamondUid, amount)
+                        if mailOk and (mailRes == true or type(mailRes) == "table") then
                             sentSuccess = true
                         else
-                            errReason = "Mailbox:Send Diamonds rejected (" .. tostring(mailRes) .. ")"
+                            errReason = string.format("Mailbox:Send Diamonds rejected (%s / %s)", tostring(mailRes), tostring(mailErr))
                         end
                     else
                         errReason = "Invalid gem amount"
                     end
                 elseif trade.type == "withdraw_items" and type(trade.items) == "table" then
-                    local allSent = true
-                    for _, item in ipairs(trade.items) do
-                        local petUid = findPetUidForWithdrawal(item)
-                        if not petUid then
-                            allSent = false
-                            errReason = "Holder missing pet: " .. tostring(item.name)
-                            break
+                    if not SaveMod then
+                        errReason = "Solara blocked Save module — fulfill pet withdrawal manually"
+                    else
+                        local allSent = true
+                        for _, item in ipairs(trade.items) do
+                            local petUid = findPetUidForWithdrawal(petInv, item)
+                            if not petUid then
+                                allSent = false
+                                errReason = "Holder missing pet: " .. tostring(item.name)
+                                break
+                            end
+                            local mailOk, mailRes, mailErr = invokeNet("Mailbox: Send", targetUser, "99flip Withdrawal #" .. string.sub(tradeId, -6), "Pet", petUid, 1)
+                            if not mailOk or (mailRes ~= true and type(mailRes) ~= "table") then
+                                allSent = false
+                                errReason = string.format("Mailbox:Send Pet failed for %s (%s / %s)", tostring(item.name), tostring(mailRes), tostring(mailErr))
+                                break
+                            end
+                            if petInv then petInv[petUid] = nil end
+                            task.wait(0.8)
                         end
-                        local mailOk, mailRes = pcall(function()
-                            return Network.Invoke("Mailbox: Send", targetUser, "99flip Withdrawal #" .. string.sub(tradeId, -6), "Pet", petUid, 1)
-                        end)
-                        if not mailOk or mailRes == false then
-                            allSent = false
-                            errReason = "Mailbox:Send Pet failed for " .. tostring(item.name)
-                            break
-                        end
-                        task.wait(0.8)
+                        sentSuccess = allSent
                     end
-                    sentSuccess = allSent
+                else
+                    errReason = "Unsupported withdrawal type: " .. tostring(trade.type)
                 end
 
                 if sentSuccess then
-                    apiCall("POST", "/api/bot/withdrawals/" .. tradeId .. "/complete", {
-                        txRef = "ps99_mail_" .. os.time(),
-                    })
+                    withdrawalRetryAt[tradeId] = nil
+                    apiCall("POST", "/api/bot/withdrawals/" .. tradeId .. "/complete", { txRef = "ps99_mail_" .. os.time() })
                     print(string.format("[99flip AutoBot] Fulfilled withdrawal %s for @%s", tradeId, targetUser))
                 else
-                    apiCall("POST", "/api/bot/withdrawals/" .. tradeId .. "/fail", {
-                        refund = false,
-                        reason = errReason,
-                    })
-                    warn(string.format("[99flip AutoBot] Withdrawal %s re-queued: %s", tradeId, errReason))
+                    withdrawalRetryAt[tradeId] = os.clock() + 60
+                    apiCall("POST", "/api/bot/withdrawals/" .. tradeId .. "/fail", { refund = false, reason = errReason })
+                    warn(string.format("[99flip AutoBot] Withdrawal %s re-queued (retry in 60s): %s", tradeId, errReason))
                 end
             end
         end
     end
+    return didAny
 end
 
--- Clean stop helper: switches site straight back to Manual Mode immediately
+-- Clean stop helper: immediately returns site to Manual Mode
 _G.__99flipStopAutoBot = function()
     _G.__99flipAutoBotRunning = false
-    pcall(function()
-        apiCall("POST", "/api/bot/offline", { holderUsername = LocalPlayer.Name })
-    end)
-    pcall(function()
-        RunService:Set3dRenderingEnabled(true)
-        local gui = game:GetService("CoreGui"):FindFirstChild("__99flipAutoBotHud")
-        if gui then gui:Destroy() end
-    end)
-end
-
-print(string.format("[99flip AutoBot] Ultra-Optimized Bot Started for @%s -> %s", LocalPlayer.Name, CONFIG.API_BASE))
-apiCall("POST", "/api/bot/heartbeat", { holderUsername = LocalPlayer.Name })
-
-local lastHeartbeat = os.clock()
-while _G.__99flipAutoBotRunning do
-    pcall(processMailboxDeposits)
-    pcall(processPendingWithdrawals)
-
-    if os.clock() - lastHeartbeat >= CONFIG.HEARTBEAT_INTERVAL_SECONDS then
-        lastHeartbeat = os.clock()
-        pcall(function()
-            apiCall("POST", "/api/bot/heartbeat", { holderUsername = LocalPlayer.Name })
-        end)
+    pcall(function() apiCall("POST", "/api/bot/offline", { holderUsername = LocalPlayer.Name }) end)
+    _G.__99flipSet3DRender(true)
+    if type(_G.__99flipConns) == "table" then
+        for _, c in ipairs(_G.__99flipConns) do pcall(function() c:Disconnect() end) end
+        _G.__99flipConns = {}
     end
-
-    task.wait(CONFIG.POLL_INTERVAL_SECONDS)
 end
 
-pcall(function()
-    apiCall("POST", "/api/bot/offline", { holderUsername = LocalPlayer.Name })
-end)
+while _G.__99flipAutoBotRunning do
+    local okRetry, retryWorked = pcall(flushPendingDepositQueue)
+    local okTrade, tradeWorked = pcall(processIncomingTrade)
+    local okDep, depWorked = pcall(processMailboxDeposits)
+    local okWit, witWorked = pcall(processPendingWithdrawals)
+
+    local isActive = (okRetry and retryWorked) or (okTrade and tradeWorked) or (okDep and depWorked) or (okWit and witWorked)
+    task.wait(isActive and CONFIG.ACTIVE_POLL_SECONDS or CONFIG.IDLE_POLL_SECONDS)
+end
+
+pcall(function() apiCall("POST", "/api/bot/offline", { holderUsername = LocalPlayer.Name }) end)
+_G.__99flipSet3DRender(true)
+if type(_G.__99flipConns) == "table" then
+    for _, c in ipairs(_G.__99flipConns) do pcall(function() c:Disconnect() end) end
+    _G.__99flipConns = {}
+end
 print("[99flip AutoBot] Stopped cleanly — site switched to Manual Mode.")
 `;
 }

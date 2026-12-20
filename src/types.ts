@@ -468,12 +468,30 @@ export interface AutoBotConfig {
   lastSeenAtMs: number | null;
   isOnline: boolean;
   effectiveMode: 'auto' | 'manual';
+  activePlaceId?: number | null;
+  activeJobId?: string | null;
+  activeJoinUrl?: string | null;
+  activeDeepLinkUrl?: string | null;
   secretConfiguredViaEnv: boolean;
   hasSecret: boolean;
   secretPreview: string;
   depositWebhookConfigured: boolean;
   depositWebhookPreview: string;
   depositChannelId: string;
+}
+
+export interface PublicAutoBotStatus {
+  isOnline: boolean;
+  mode: 'auto' | 'manual';
+  autoApproveDeposits: boolean;
+  autoFulfillWithdrawals: boolean;
+  holderRobloxUsername: string;
+  activePlaceId: number | null;
+  activeJobId: string | null;
+  joinUrl: string | null;
+  deepLinkUrl: string | null;
+  tradeServerUrl: string;
+  lastSeenAtMs: number | null;
 }
 
 export interface UpgraderRollRecord {

@@ -11,12 +11,15 @@ import {
   listPendingBotWithdrawalsServer,
   processAutoDepositFromBotServer,
   resolveBotIncomingPets,
+  validateBotOfferServer,
 } from './autoBotHelpers.ts';
 import {
   consumeAutoBotPresenceTransitionServer,
+  findStoredUserByRobloxAccount,
   findStoredUserByUid,
   getAutoBotConfigServer,
   getEffectiveAutoBotSecretServer,
+  getPublicAutoBotStatusServer,
   getTradeTicket,
   listAutoBotLogsServer,
   recordAutoBotHeartbeatServer,
@@ -142,7 +145,6 @@ describe('server/autoBotHelpers auto-deposit, auto-withdraw, and Luau script bui
     });
     const uid = player.canonicalUid!;
 
-    // Simulate withdrawal ticket created (deducted upfront)
     saveTradeTicket({
       id: 'tr-wd-1',
       uid,
@@ -163,7 +165,6 @@ describe('server/autoBotHelpers auto-deposit, auto-withdraw, and Luau script bui
     assert.equal(pending1.enabled, true);
     assert.equal(pending1.withdrawals.length, 1);
 
-    // Claiming prevents double-send
     const claim1 = claimBotWithdrawalServer('tr-wd-1', 1_750_000_006_000);
     assert.equal(claim1.ok, true);
     assert.equal(claim1.trade?.status, 'in_trade');
@@ -171,7 +172,6 @@ describe('server/autoBotHelpers auto-deposit, auto-withdraw, and Luau script bui
     const claimDup = claimBotWithdrawalServer('tr-wd-1', 1_750_000_007_000);
     assert.equal(claimDup.ok, false);
 
-    // Transient fail without refund re-queues to pending
     const failRetry = failBotWithdrawalServer(
       'tr-wd-1',
       { refund: false, reason: 'Roblox rate limit' },
@@ -180,13 +180,11 @@ describe('server/autoBotHelpers auto-deposit, auto-withdraw, and Luau script bui
     assert.equal(failRetry.ok, true);
     assert.equal(getTradeTicket('tr-wd-1')?.status, 'pending');
 
-    // Claim & complete
     assert.equal(claimBotWithdrawalServer('tr-wd-1', 1_750_000_009_000).ok, true);
     const done = completeBotWithdrawalServer('tr-wd-1', 'ps99_mail_999', 1_750_000_010_000);
     assert.equal(done.ok, true);
     assert.equal(done.trade?.status, 'completed');
 
-    // Failure with refund on a second withdrawal returns Gems
     saveTradeTicket({
       id: 'tr-wd-2',
       uid,
@@ -213,7 +211,7 @@ describe('server/autoBotHelpers auto-deposit, auto-withdraw, and Luau script bui
     assert.ok(listAutoBotLogsServer().length >= 4);
   });
 
-  it('validates bot secrets, rotation, toggles, and generates ultra-optimized Luau script', () => {
+  it('validates bot secrets, rotation, toggles, and generates Solara Direct-Remote Luau script', () => {
     const initialSecret = getEffectiveAutoBotSecretServer();
     assert.ok(initialSecret.startsWith('99flip_bot_'));
     assert.equal(verifyAutoBotSecretServer(initialSecret), true);
@@ -241,20 +239,47 @@ describe('server/autoBotHelpers auto-deposit, auto-withdraw, and Luau script bui
     assert.ok(script.includes(`BOT_SECRET = "${rotated.secret}"`));
     assert.ok(script.includes('/api/bot/auto-deposit'));
     assert.ok(script.includes('/api/bot/withdrawals/pending'));
-    assert.ok(script.includes('Set3dRenderingEnabled(false)'));
+    assert.ok(script.includes('/api/bot/validate-offer'));
+    assert.ok(script.includes('/api/bot/offline'));
+    assert.ok(script.includes('Set3dRenderingEnabled'));
     assert.ok(script.includes('setfpscap'));
     assert.ok(script.includes('VirtualUser'));
-    assert.ok(script.includes('/api/bot/offline'));
+    assert.ok(script.includes('pendingDepositQueue'));
+    assert.ok(script.includes('invokeNet("Mailbox: Get")'));
+    assert.ok(script.includes('invokeNet("Mailbox: Claim", mailUuid)'));
+    assert.ok(script.includes('invokeNet("Trading: SetReady"'));
+    assert.ok(script.includes('invokeNet("Trading: SetConfirmed"'));
+    assert.ok(script.includes('tryClickTradeAcceptGui'));
+    assert.ok(script.includes('status_code'));
+    assert.ok(script.includes('HTML page'));
+    assert.ok(script.indexOf('sendHeartbeat(true)') < script.indexOf('require(Library.Client.Network)'));
     assert.ok(!script.includes('discord.com/api/webhooks'));
   });
 
-  it('switches automatically between auto mode and manual mode when PC goes offline', () => {
+  it('switches automatically between auto and manual mode, tracks live server join links, and blocks displayName spoofing', () => {
     assert.equal(getAutoBotConfigServer().effectiveMode, 'manual');
 
+    upsertRobloxProfile(888888, {
+      robloxUsername: 'RealUsername88',
+      displayName: 'SpoofedTarget',
+      gems: 0,
+      isVerified: true,
+    });
+    assert.equal(findStoredUserByRobloxAccount(0, 'SpoofedTarget'), null);
+    assert.equal(findStoredUserByRobloxAccount(0, 'realusername88')?.robloxId, 888888);
+
     const now = Date.now();
-    const online = recordAutoBotHeartbeatServer(now);
+    const online = recordAutoBotHeartbeatServer(now, {
+      placeId: 8737899170,
+      jobId: 'abc12345-6789-0000-1111-222233334444',
+    });
     assert.equal(online.isOnline, true);
     assert.equal(online.effectiveMode, 'auto');
+    assert.ok(online.activeJoinUrl?.includes('placeId=8737899170'));
+    assert.ok(online.activeDeepLinkUrl?.startsWith('roblox://experiences/start?'));
+    const pub = getPublicAutoBotStatusServer(now);
+    assert.equal(pub.mode, 'auto');
+    assert.equal(pub.activePlaceId, 8737899170);
     assert.equal(consumeAutoBotPresenceTransitionServer(now), 'online');
     assert.equal(consumeAutoBotPresenceTransitionServer(now), null);
 
@@ -262,12 +287,72 @@ describe('server/autoBotHelpers auto-deposit, auto-withdraw, and Luau script bui
     const expiredConfig = getAutoBotConfigServer(now + 60_000);
     assert.equal(expiredConfig.isOnline, false);
     assert.equal(expiredConfig.effectiveMode, 'manual');
+    assert.equal(expiredConfig.activeJoinUrl, null);
     assert.equal(consumeAutoBotPresenceTransitionServer(now + 60_000), 'offline');
 
-    // Clean stop flips immediately to manual
-    recordAutoBotHeartbeatServer(now);
+    // Clean stop flips immediately to manual and clears live server link
+    recordAutoBotHeartbeatServer(now, {
+      placeId: 8737899170,
+      jobId: 'abc12345-6789-0000-1111-222233334444',
+    });
     const offline = setAutoBotOfflineServer();
     assert.equal(offline.isOnline, false);
     assert.equal(offline.effectiveMode, 'manual');
+    assert.equal(offline.activeJobId, null);
+  });
+
+  it('validates Huge+/Gems offers and resolves reversed variant ordering', () => {
+    const catalog: Ps99RapPet[] = [
+      {
+        id: 'huge-cat',
+        name: 'Huge Cat',
+        rarity: 'Huge',
+        value: 500_000_000,
+        variant: 'Normal',
+        imageUrl: '/api/ps99/image/1',
+      },
+      {
+        id: 'exclusive-dog',
+        name: 'Exclusive Dog',
+        rarity: 'Exclusive',
+        value: 2_000_000,
+        variant: 'Normal',
+        imageUrl: '/api/ps99/image/2',
+      },
+      {
+        id: 'shiny-golden-huge-cat',
+        name: 'Shiny Golden Huge Cat',
+        rarity: 'Huge',
+        value: 2_500_000_000,
+        variant: 'Shiny Golden',
+        imageUrl: '/api/ps99/image/99',
+      },
+    ];
+    assert.equal(
+      validateBotOfferServer({ gemAmount: 0, pets: [{ name: 'Huge Cat' }], catalog }).accepted,
+      true
+    );
+    assert.equal(
+      validateBotOfferServer({ gemAmount: 0, pets: [{ name: 'Exclusive Dog' }], catalog }).accepted,
+      false
+    );
+    assert.equal(
+      validateBotOfferServer({
+        gemAmount: 50_000_000,
+        pets: [{ name: 'Huge Cat' }, { name: 'Exclusive Dog' }],
+        catalog,
+      }).accepted,
+      false
+    );
+    assert.equal(
+      validateBotOfferServer({ gemAmount: 10_000_000, pets: [], catalog }).accepted,
+      true
+    );
+    const resolvedRev = resolveBotIncomingPets(
+      [{ name: 'Huge Cat', variant: 'Golden Shiny' }],
+      catalog
+    );
+    assert.equal(resolvedRev[0].value, 2_500_000_000);
+    assert.equal(resolvedRev[0].name, 'Shiny Golden Huge Cat');
   });
 });

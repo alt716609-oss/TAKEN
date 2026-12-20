@@ -140,6 +140,7 @@ import {
   verifyAutoBotSecretServer,
   consumeAutoBotPresenceTransitionServer,
   getAutoBotConfigServer,
+  getPublicAutoBotStatusServer,
   getEffectiveAutoBotSecretServer,
   getEffectiveAutoBotWebhookUrlServer,
   listAutoBotLogsServer,
@@ -176,6 +177,7 @@ import {
   failBotWithdrawalServer,
   listPendingBotWithdrawalsServer,
   processAutoDepositFromBotServer,
+  validateBotOfferServer,
 } from './server/autoBotHelpers.ts';
 import {
   buildAutoBotStatusEmbedPayload,
@@ -2556,6 +2558,21 @@ app.post('/api/discord/tickets/create', async (req, res) => {
   const type: DiscordTicketTrade['type'] =
     rawType === 'withdraw_gems' || rawType === 'withdraw_items' ? rawType : 'deposit';
 
+  // Hard gate: when the Auto-Deposit Bot is online, NEVER create manual deposit tickets.
+  if (type === 'deposit') {
+    const liveBot = getPublicAutoBotStatusServer();
+    if (liveBot.autoApproveDeposits) {
+      res.status(409).json({
+        ok: false,
+        autoBotOnline: true,
+        error:
+          'Auto-Deposit Bot is online — no ticket is needed! Choose Mailbox or In-Game Trade to deposit instantly.',
+        botStatus: liveBot,
+      });
+      return;
+    }
+  }
+
   const discordId =
     caller.discordId ||
     caller.discordSession?.discordUser?.id ||
@@ -2644,12 +2661,41 @@ app.post('/api/discord/tickets/create', async (req, res) => {
     updatedAtMs: Date.now(),
   };
 
+  // When the Auto-Bot is ONLINE and auto-withdraw is enabled within cap, queue silently — NO Discord ticket!
+  if (type === 'withdraw_gems' || type === 'withdraw_items') {
+    const botCfg = getAutoBotConfigServer();
+    const totalVal =
+      gemAmount + items.reduce((sum: number, p: { value?: number }) => sum + (Number(p?.value) || 0), 0);
+    const withinCap = botCfg.maxAutoWithdrawGems <= 0 || totalVal <= botCfg.maxAutoWithdrawGems;
+    const willAutoFulfill =
+      botCfg.isOnline &&
+      botCfg.enabled &&
+      botCfg.autoFulfillWithdrawals &&
+      withinCap &&
+      Boolean(robloxUsername && robloxUsername.trim());
+
+    if (willAutoFulfill) {
+      saveTradeTicket(trade);
+      await flushStoreToRemote();
+      res.json({
+        ok: true,
+        trade,
+        autoFulfillQueued: true,
+        ticketChannelId: null,
+        ticketUrl: null,
+        ticketError: null,
+      });
+      return;
+    }
+  }
+
   if (discordId && /^\d{15,22}$/.test(discordId)) {
     const ticketRes = await createDepositTicketChannel(trade, holderRobloxUsername);
     await flushStoreToRemote();
     res.json({
       ok: true,
       trade: getTradeTicket(tradeId) || trade,
+      autoFulfillQueued: false,
       ticketChannelId: ticketRes.channelId || null,
       ticketUrl: ticketRes.ticketUrl || null,
       ticketError: ticketRes.error || null,
@@ -2662,6 +2708,7 @@ app.post('/api/discord/tickets/create', async (req, res) => {
   res.json({
     ok: true,
     trade,
+    autoFulfillQueued: false,
     ticketChannelId: null,
     ticketUrl: null,
     ticketError: null,
@@ -2917,19 +2964,18 @@ if (!globalAutoBotWatchdog.__ps99AutoBotWatchdogStarted) {
   if (typeof watchdog.unref === 'function') watchdog.unref();
 }
 
-// Public safe status endpoint for DepositModal (Auto vs Manual fallback) — NO secrets exposed!
-app.get('/api/bot/public-status', (_req, res) => {
-  const config = getAutoBotConfigServer();
+// Public safe status endpoint for DepositModal & WithdrawModal (Auto vs Manual fallback) — NO secrets exposed!
+app.get('/api/bot/public-status', async (_req, res) => {
+  await ensureStoreHydrated();
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     ok: true,
-    isOnline: config.isOnline,
-    mode: config.effectiveMode,
-    holderRobloxUsername: config.holderRobloxUsername,
-    lastSeenAtMs: config.lastSeenAtMs,
+    ...getPublicAutoBotStatusServer(),
   });
 });
 
 app.get('/api/bot/owner-config', async (req, res) => {
+  await ensureStoreHydrated();
   const caller = await resolveStaffCaller(req, 'canManageTrades');
   if (!caller || (!caller.allowed && !caller.isOwner)) {
     res.status(403).json({ error: 'Owner or Trade Manager authentication required.' });
@@ -3079,13 +3125,34 @@ app.get('/api/bot/script', async (req, res) => {
   res.json({ ok: true, script, holderRobloxUsername });
 });
 
-app.post('/api/bot/heartbeat', (req, res) => {
+app.post('/api/bot/validate-offer', async (req, res) => {
+  await ensureStoreHydrated();
   const candidate = extractBotSecretFromRequest(req);
   if (!verifyAutoBotSecretServer(candidate)) {
     res.status(401).json({ error: 'Invalid Auto-Bot secret.' });
     return;
   }
-  const config = recordAutoBotHeartbeatServer();
+  recordAutoBotHeartbeatServer();
+  const result = validateBotOfferServer({
+    gemAmount: Number(req.body?.gemAmount || 0),
+    pets: Array.isArray(req.body?.pets) ? req.body.pets : [],
+    catalog: getActiveCatalogForBot(),
+  });
+  res.json(result);
+});
+
+app.post('/api/bot/heartbeat', async (req, res) => {
+  await ensureStoreHydrated();
+  const candidate = extractBotSecretFromRequest(req);
+  if (!verifyAutoBotSecretServer(candidate)) {
+    res.status(401).json({ error: 'Invalid Auto-Bot secret.' });
+    return;
+  }
+  const config = recordAutoBotHeartbeatServer(Date.now(), {
+    placeId: req.body?.placeId,
+    jobId: req.body?.jobId,
+  });
+  void flushStoreToRemote().catch(() => {});
   maybeAnnounceAutoBotPresence(
     consumeAutoBotPresenceTransitionServer(),
     resolveRequestOrigin(req)
@@ -3099,13 +3166,15 @@ app.post('/api/bot/heartbeat', (req, res) => {
   });
 });
 
-app.post('/api/bot/offline', (req, res) => {
+app.post('/api/bot/offline', async (req, res) => {
+  await ensureStoreHydrated();
   const candidate = extractBotSecretFromRequest(req);
   if (!verifyAutoBotSecretServer(candidate)) {
     res.status(401).json({ error: 'Invalid Auto-Bot secret.' });
     return;
   }
   const config = setAutoBotOfflineServer();
+  await flushStoreToRemote();
   maybeAnnounceAutoBotPresence(
     consumeAutoBotPresenceTransitionServer(),
     resolveRequestOrigin(req)
@@ -3114,6 +3183,7 @@ app.post('/api/bot/offline', (req, res) => {
 });
 
 app.post('/api/bot/auto-deposit', async (req, res) => {
+  await ensureStoreHydrated();
   const candidate = extractBotSecretFromRequest(req);
   if (!verifyAutoBotSecretServer(candidate)) {
     res.status(401).json({ error: 'Invalid Auto-Bot secret.' });
@@ -3140,6 +3210,9 @@ app.post('/api/bot/auto-deposit', async (req, res) => {
     res.status(result.status).json({ ok: false, error: result.error });
     return;
   }
+
+  // Persist credited balance & inventory immediately so onsite UI always reflects it across restarts/replicas!
+  await flushStoreToRemote();
 
   if (!result.idempotentReplay) {
     // Rich Discord Embed alert WITH real PS99 pet artwork (Titanic / Huge / Gargantuan / Gems)
@@ -3175,10 +3248,13 @@ app.post('/api/bot/auto-deposit', async (req, res) => {
     trade: result.trade,
     creditedGems: result.creditedGems,
     creditedPetsCount: result.creditedPetsCount,
+    newBalanceGems: result.user.gems,
+    robloxUsername: result.user.robloxUsername,
   });
 });
 
-app.get('/api/bot/withdrawals/pending', (req, res) => {
+app.get('/api/bot/withdrawals/pending', async (req, res) => {
+  await ensureStoreHydrated();
   const candidate = extractBotSecretFromRequest(req);
   if (!verifyAutoBotSecretServer(candidate)) {
     res.status(401).json({ error: 'Invalid Auto-Bot secret.' });
@@ -3193,7 +3269,8 @@ app.get('/api/bot/withdrawals/pending', (req, res) => {
   });
 });
 
-app.post('/api/bot/withdrawals/:id/claim', (req, res) => {
+app.post('/api/bot/withdrawals/:id/claim', async (req, res) => {
+  await ensureStoreHydrated();
   const candidate = extractBotSecretFromRequest(req);
   if (!verifyAutoBotSecretServer(candidate)) {
     res.status(401).json({ error: 'Invalid Auto-Bot secret.' });
@@ -3206,6 +3283,7 @@ app.post('/api/bot/withdrawals/:id/claim', (req, res) => {
     res.status(result.status).json({ ok: false, error: result.error });
     return;
   }
+  await flushStoreToRemote();
   const holderUsername = getSiteConfigServer().holderRobloxUsername || OWNER_ROBLOX_USERNAME;
   if (result.trade.ticketChannelId && result.trade.ticketMessageId) {
     void updateDiscordTicketMessageOnly(
@@ -3217,7 +3295,8 @@ app.post('/api/bot/withdrawals/:id/claim', (req, res) => {
   res.json({ ok: true, trade: result.trade });
 });
 
-app.post('/api/bot/withdrawals/:id/complete', (req, res) => {
+app.post('/api/bot/withdrawals/:id/complete', async (req, res) => {
+  await ensureStoreHydrated();
   const candidate = extractBotSecretFromRequest(req);
   if (!verifyAutoBotSecretServer(candidate)) {
     res.status(401).json({ error: 'Invalid Auto-Bot secret.' });
@@ -3231,6 +3310,7 @@ app.post('/api/bot/withdrawals/:id/complete', (req, res) => {
     res.status(result.status).json({ ok: false, error: result.error });
     return;
   }
+  await flushStoreToRemote();
   const holderUsername = getSiteConfigServer().holderRobloxUsername || OWNER_ROBLOX_USERNAME;
   if (result.trade.ticketChannelId && result.trade.ticketMessageId) {
     void updateDiscordTicketMessageOnly(
@@ -3242,7 +3322,8 @@ app.post('/api/bot/withdrawals/:id/complete', (req, res) => {
   res.json({ ok: true, trade: result.trade });
 });
 
-app.post('/api/bot/withdrawals/:id/fail', (req, res) => {
+app.post('/api/bot/withdrawals/:id/fail', async (req, res) => {
+  await ensureStoreHydrated();
   const candidate = extractBotSecretFromRequest(req);
   if (!verifyAutoBotSecretServer(candidate)) {
     res.status(401).json({ error: 'Invalid Auto-Bot secret.' });
@@ -3257,6 +3338,7 @@ app.post('/api/bot/withdrawals/:id/fail', (req, res) => {
     res.status(result.status).json({ ok: false, error: result.error });
     return;
   }
+  await flushStoreToRemote();
   const holderUsername = getSiteConfigServer().holderRobloxUsername || OWNER_ROBLOX_USERNAME;
   if (result.trade.ticketChannelId && result.trade.ticketMessageId) {
     void updateDiscordTicketMessageOnly(
