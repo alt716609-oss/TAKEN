@@ -17,6 +17,7 @@ import type {
   PetItem,
   UpgraderPoolState,
   UpgraderRollRecord,
+  UpgraderSettings,
   UpgraderStockPetItem,
   UserProfile,
 } from '../types';
@@ -24,11 +25,11 @@ import { formatGems } from '../data/mockData';
 import {
   UPGRADER_HOUSE_EDGE_PCT,
   UPGRADER_MAX_TARGET_PETS,
-  UPGRADER_RTP,
   computeNeedleStopAngle,
   computeTargetFromChance,
   computeTargetFromMultiplier,
   computeUpgraderOdds,
+  resolveEffectiveUpgraderEdge,
   type UpgraderDirection,
 } from '../lib/upgraderMath';
 import {
@@ -94,6 +95,13 @@ export function UpgraderView({
   const [poolSort, setPoolSort] = useState<'desc' | 'asc'>('desc');
   const [poolRarity, setPoolRarity] = useState<(typeof RARITY_FILTERS)[number]>('All');
   const [pool, setPool] = useState<UpgraderPoolState>({ gems: 0, pets: [], updatedAtMs: 0 });
+  const [settings, setSettings] = useState<UpgraderSettings>({
+    mode: 'normal',
+    houseEdgePct: UPGRADER_HOUSE_EDGE_PCT,
+    titanicHouseEdgePct: null,
+    gargantuanHouseEdgePct: null,
+    updatedAtMs: 0,
+  });
   const [poolLoaded, setPoolLoaded] = useState(false);
 
   const [spinning, setSpinning] = useState(false);
@@ -124,6 +132,27 @@ export function UpgraderView({
               gems: Math.max(0, Math.round(Number(data.pool.gems) || 0)),
               pets: Array.isArray(data.pool.pets) ? data.pool.pets : [],
               updatedAtMs: Number(data.pool.updatedAtMs) || 0,
+            });
+          }
+          if (data?.settings && typeof data.settings === 'object') {
+            setSettings({
+              mode: data.settings.mode || 'normal',
+              houseEdgePct: Number.isFinite(Number(data.settings.houseEdgePct))
+                ? Number(data.settings.houseEdgePct)
+                : UPGRADER_HOUSE_EDGE_PCT,
+              titanicHouseEdgePct:
+                data.settings.titanicHouseEdgePct != null
+                  ? Number(data.settings.titanicHouseEdgePct)
+                  : null,
+              gargantuanHouseEdgePct:
+                data.settings.gargantuanHouseEdgePct != null
+                  ? Number(data.settings.gargantuanHouseEdgePct)
+                  : null,
+              updatedAtMs: Number(data.settings.updatedAtMs) || 0,
+              updatedBy:
+                typeof data.settings.updatedBy === 'string'
+                  ? data.settings.updatedBy
+                  : undefined,
             });
           }
           setPoolLoaded(true);
@@ -163,7 +192,16 @@ export function UpgraderView({
 
   const totalStakeValue = stakePetsValue + parsedStakeGems;
 
-  // Keep preset Gem target synced when stake changes
+  const { houseEdgePct: effectiveEdgePct, appliedTier } = useMemo(
+    () =>
+      resolveEffectiveUpgraderEdge(
+        settings,
+        targetMode === 'pets' ? selectedTargetPets : []
+      ),
+    [settings, targetMode, selectedTargetPets]
+  );
+
+  // Keep preset Gem target synced when stake or active house edge changes
   useEffect(() => {
     if (targetMode !== 'gems') return;
     if (totalStakeValue <= 0) {
@@ -173,15 +211,15 @@ export function UpgraderView({
     if (activePreset.endsWith('x')) {
       const m = parseFloat(activePreset);
       if (Number.isFinite(m) && m > 1) {
-        setTargetGems(computeTargetFromMultiplier(totalStakeValue, m));
+        setTargetGems(computeTargetFromMultiplier(totalStakeValue, m, effectiveEdgePct));
       }
     } else if (activePreset.endsWith('%')) {
       const c = parseFloat(activePreset);
       if (Number.isFinite(c) && c > 0) {
-        setTargetGems(computeTargetFromChance(totalStakeValue, c));
+        setTargetGems(computeTargetFromChance(totalStakeValue, c, effectiveEdgePct));
       }
     }
-  }, [totalStakeValue, activePreset, targetMode]);
+  }, [totalStakeValue, activePreset, targetMode, effectiveEdgePct]);
 
   const targetPetsValue = useMemo(
     () => selectedTargetPets.reduce((acc, p) => acc + p.value, 0),
@@ -190,8 +228,8 @@ export function UpgraderView({
   const totalTargetValue = targetMode === 'pets' ? targetPetsValue : targetGems;
 
   const odds = useMemo(
-    () => computeUpgraderOdds(totalStakeValue, totalTargetValue, direction),
-    [totalStakeValue, totalTargetValue, direction]
+    () => computeUpgraderOdds(totalStakeValue, totalTargetValue, direction, effectiveEdgePct),
+    [totalStakeValue, totalTargetValue, direction, effectiveEdgePct]
   );
 
   // Grouped owner-stocked pets (strictly Huge / Titanic / Gargantuan)
@@ -228,7 +266,7 @@ export function UpgraderView({
     setSelectedTargetPets([]);
     setActivePreset(`${mult}x`);
     if (totalStakeValue > 0) {
-      setTargetGems(computeTargetFromMultiplier(totalStakeValue, mult));
+      setTargetGems(computeTargetFromMultiplier(totalStakeValue, mult, settings.houseEdgePct));
     }
   };
 
@@ -239,7 +277,7 @@ export function UpgraderView({
     setSelectedTargetPets([]);
     setActivePreset(`${chancePct}%`);
     if (totalStakeValue > 0) {
-      setTargetGems(computeTargetFromChance(totalStakeValue, chancePct));
+      setTargetGems(computeTargetFromChance(totalStakeValue, chancePct, settings.houseEdgePct));
     }
   };
 
@@ -288,7 +326,7 @@ export function UpgraderView({
     setSelectedTargetPets([]);
     setActivePreset('2x');
     if (totalStakeValue > 0) {
-      setTargetGems(computeTargetFromMultiplier(totalStakeValue, 2));
+      setTargetGems(computeTargetFromMultiplier(totalStakeValue, 2, settings.houseEdgePct));
     }
   };
 
@@ -297,7 +335,9 @@ export function UpgraderView({
     setSelectedTargetPets([]);
     setTargetMode('gems');
     setActivePreset('2x');
-    setTargetGems(totalStakeValue > 0 ? computeTargetFromMultiplier(totalStakeValue, 2) : 0);
+    setTargetGems(
+      totalStakeValue > 0 ? computeTargetFromMultiplier(totalStakeValue, 2, settings.houseEdgePct) : 0
+    );
   };
 
   const handleUpgrade = async () => {
@@ -385,6 +425,27 @@ export function UpgraderView({
             updatedAtMs: Number(data.pool.updatedAtMs) || 0,
           });
         }
+        if (data.settings && typeof data.settings === 'object') {
+          setSettings({
+            mode: data.settings.mode || 'normal',
+            houseEdgePct: Number.isFinite(Number(data.settings.houseEdgePct))
+              ? Number(data.settings.houseEdgePct)
+              : UPGRADER_HOUSE_EDGE_PCT,
+            titanicHouseEdgePct:
+              data.settings.titanicHouseEdgePct != null
+                ? Number(data.settings.titanicHouseEdgePct)
+                : null,
+            gargantuanHouseEdgePct:
+              data.settings.gargantuanHouseEdgePct != null
+                ? Number(data.settings.gargantuanHouseEdgePct)
+                : null,
+            updatedAtMs: Number(data.settings.updatedAtMs) || 0,
+            updatedBy:
+              typeof data.settings.updatedBy === 'string'
+                ? data.settings.updatedBy
+                : undefined,
+          });
+        }
         if (Array.isArray(data.recent)) {
           setRecentRolls(data.recent);
         }
@@ -435,7 +496,12 @@ export function UpgraderView({
                 Upgrader
               </h1>
               <span className="text-[11px] font-semibold text-emerald-300/90 font-mono-num">
-                {Math.round(UPGRADER_RTP * 100)}% RTP · {UPGRADER_HOUSE_EDGE_PCT}% House Edge
+                {100 - effectiveEdgePct}% RTP · {effectiveEdgePct}% House Edge
+                {appliedTier === 'gargantuan'
+                  ? ' (Gargantuan Odds)'
+                  : appliedTier === 'titanic'
+                    ? ' (Titanic Odds)'
+                    : ''}
               </span>
             </div>
             <p className="text-xs text-slate-300/85 mt-0.5">
@@ -849,7 +915,17 @@ export function UpgraderView({
           <div className="w-full space-y-2.5 relative z-10">
             <div className="flex items-center justify-between text-[11px] font-mono-num text-slate-400 px-1">
               <span>Win zone: <strong className="text-emerald-300">{odds.rangeLabel}</strong></span>
-              <span>Edge: <strong className="text-amber-300">{UPGRADER_HOUSE_EDGE_PCT}%</strong></span>
+              <span>
+                Edge:{' '}
+                <strong className="text-amber-300">
+                  {effectiveEdgePct}%
+                  {appliedTier === 'gargantuan'
+                    ? ' · Garg'
+                    : appliedTier === 'titanic'
+                      ? ' · Titanic'
+                      : ''}
+                </strong>
+              </span>
             </div>
 
             <button

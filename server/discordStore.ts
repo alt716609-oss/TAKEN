@@ -12,10 +12,14 @@ import {
   rollForcedDuelRound,
 } from '../src/lib/arenaMath.ts';
 import {
+  UPGRADER_HOUSE_EDGE_PCT,
   UPGRADER_MAX_TARGET_PETS,
+  clampUpgraderHouseEdgePct,
   computeRollFromSeedHex,
   computeUpgraderOdds,
   evaluateUpgraderOutcome,
+  inferUpgraderModeFromEdge,
+  resolveEffectiveUpgraderEdge,
   type UpgraderDirection,
 } from '../src/lib/upgraderMath.ts';
 import {
@@ -76,8 +80,10 @@ import type {
   SiteConfig,
   TaxTreasuryHistoryItem,
   TaxTreasuryState,
+  UpgraderDifficultyMode,
   UpgraderPoolState,
   UpgraderRollRecord,
+  UpgraderSettings,
   UpgraderStockPetItem,
 } from '../src/types.ts';
 
@@ -346,6 +352,9 @@ export interface StoredAutoBotSettings {
   maxAutoWithdrawGems: number;
   botSecret: string;
   lastSeenAtMs: number | null;
+  depositWebhookUrl?: string;
+  depositChannelId?: string;
+  lastAnnouncedOnline?: boolean;
 }
 
 export interface StoredProcessedBotDeposit {
@@ -373,6 +382,7 @@ interface DiscordStoreData {
   upgraderRolls?: UpgraderRollRecord[];
   upgraderNoncesByUid?: Record<string, number>;
   upgraderPool?: UpgraderPoolState;
+  upgraderSettings?: UpgraderSettings;
   userDeviceHashesByUid?: Record<string, string[]>;
   userIpHashesByUid?: Record<string, string[]>;
   removedUsers?: RemovedUserEntry[];
@@ -560,6 +570,9 @@ function createDefaultStore(): DiscordStoreData {
       maxAutoWithdrawGems: 500_000_000_000,
       botSecret: '',
       lastSeenAtMs: null,
+      depositWebhookUrl: '',
+      depositChannelId: '',
+      lastAnnouncedOnline: false,
     },
     autoBotLogs: [],
     processedBotDepositIds: {},
@@ -569,6 +582,13 @@ function createDefaultStore(): DiscordStoreData {
     upgraderRolls: [],
     upgraderNoncesByUid: {},
     upgraderPool: { gems: 0, pets: [], updatedAtMs: 0 },
+    upgraderSettings: {
+      mode: 'normal',
+      houseEdgePct: UPGRADER_HOUSE_EDGE_PCT,
+      titanicHouseEdgePct: null,
+      gargantuanHouseEdgePct: null,
+      updatedAtMs: 0,
+    },
     userDeviceHashesByUid: {},
     userIpHashesByUid: {},
     removedUsers: [],
@@ -672,6 +692,16 @@ function normalizeStoreData(parsed: Partial<DiscordStoreData>): DiscordStoreData
         parsed.autoBotSettings.lastSeenAtMs > 0
           ? Math.round(parsed.autoBotSettings.lastSeenAtMs)
           : null,
+      depositWebhookUrl:
+        typeof parsed.autoBotSettings?.depositWebhookUrl === 'string'
+          ? parsed.autoBotSettings.depositWebhookUrl.trim()
+          : '',
+      depositChannelId:
+        typeof parsed.autoBotSettings?.depositChannelId === 'string' &&
+        /^\d{15,22}$/.test(parsed.autoBotSettings.depositChannelId.trim())
+          ? parsed.autoBotSettings.depositChannelId.trim()
+          : '',
+      lastAnnouncedOnline: Boolean(parsed.autoBotSettings?.lastAnnouncedOnline),
     },
     autoBotLogs: Array.isArray(parsed.autoBotLogs) ? parsed.autoBotLogs.slice(0, 80) : [],
     processedBotDepositIds: parsed.processedBotDepositIds || {},
@@ -719,6 +749,7 @@ function normalizeStoreData(parsed: Partial<DiscordStoreData>): DiscordStoreData
         : [],
       updatedAtMs: Math.max(0, Math.round(Number(parsed.upgraderPool?.updatedAtMs) || 0)),
     },
+    upgraderSettings: normalizeUpgraderSettings(parsed.upgraderSettings),
     userDeviceHashesByUid:
       parsed.userDeviceHashesByUid && typeof parsed.userDeviceHashesByUid === 'object'
         ? parsed.userDeviceHashesByUid
@@ -3391,6 +3422,76 @@ export function getUpgraderPoolServer(): UpgraderPoolState {
   };
 }
 
+function normalizeUpgraderSettings(raw: Partial<UpgraderSettings> | null | undefined): UpgraderSettings {
+  const houseEdgePct = clampUpgraderHouseEdgePct(raw?.houseEdgePct, UPGRADER_HOUSE_EDGE_PCT);
+  const titanicHouseEdgePct =
+    raw?.titanicHouseEdgePct != null && Number.isFinite(Number(raw.titanicHouseEdgePct))
+      ? clampUpgraderHouseEdgePct(raw.titanicHouseEdgePct, houseEdgePct)
+      : null;
+  const gargantuanHouseEdgePct =
+    raw?.gargantuanHouseEdgePct != null && Number.isFinite(Number(raw.gargantuanHouseEdgePct))
+      ? clampUpgraderHouseEdgePct(raw.gargantuanHouseEdgePct, houseEdgePct)
+      : null;
+  const mode: UpgraderDifficultyMode = inferUpgraderModeFromEdge(houseEdgePct);
+  return {
+    mode,
+    houseEdgePct,
+    titanicHouseEdgePct,
+    gargantuanHouseEdgePct,
+    updatedAtMs: Math.max(0, Math.round(Number(raw?.updatedAtMs) || 0)),
+    updatedBy: typeof raw?.updatedBy === 'string' && raw.updatedBy.trim()
+      ? raw.updatedBy.trim().slice(0, 48)
+      : undefined,
+  };
+}
+
+export function getUpgraderSettingsServer(): UpgraderSettings {
+  const store = getStore();
+  if (!store.upgraderSettings) {
+    store.upgraderSettings = normalizeUpgraderSettings(null);
+  }
+  return normalizeUpgraderSettings(store.upgraderSettings);
+}
+
+export function updateUpgraderSettingsServer(
+  patch: {
+    houseEdgePct?: number;
+    titanicHouseEdgePct?: number | null;
+    gargantuanHouseEdgePct?: number | null;
+  },
+  updatedBy = 'Owner'
+): UpgraderSettings {
+  const store = getStore();
+  const current = getUpgraderSettingsServer();
+  const nextHouseEdge =
+    patch.houseEdgePct !== undefined
+      ? clampUpgraderHouseEdgePct(patch.houseEdgePct, current.houseEdgePct)
+      : current.houseEdgePct;
+  const nextTitanic =
+    patch.titanicHouseEdgePct === undefined
+      ? current.titanicHouseEdgePct
+      : patch.titanicHouseEdgePct === null
+        ? null
+        : clampUpgraderHouseEdgePct(patch.titanicHouseEdgePct, nextHouseEdge);
+  const nextGargantuan =
+    patch.gargantuanHouseEdgePct === undefined
+      ? current.gargantuanHouseEdgePct
+      : patch.gargantuanHouseEdgePct === null
+        ? null
+        : clampUpgraderHouseEdgePct(patch.gargantuanHouseEdgePct, nextHouseEdge);
+
+  store.upgraderSettings = {
+    mode: inferUpgraderModeFromEdge(nextHouseEdge),
+    houseEdgePct: nextHouseEdge,
+    titanicHouseEdgePct: nextTitanic,
+    gargantuanHouseEdgePct: nextGargantuan,
+    updatedAtMs: Date.now(),
+    updatedBy: String(updatedBy || 'Owner').slice(0, 48),
+  };
+  persistStore();
+  return getUpgraderSettingsServer();
+}
+
 export function restockUpgraderGemsServer(
   mode: 'add' | 'set' | 'clear',
   amountRaw: number
@@ -3778,7 +3879,9 @@ export function playUpgraderServer(
   const targetValue = Math.round(cleanTargetPets.reduce((a, p) => a + p.value, 0) + targetGems);
 
   const direction: UpgraderDirection = payload.direction === 'over' ? 'over' : 'under';
-  const odds = computeUpgraderOdds(stakeValue, targetValue, direction);
+  const settings = getUpgraderSettingsServer();
+  const { houseEdgePct: effectiveEdgePct } = resolveEffectiveUpgraderEdge(settings, cleanTargetPets);
+  const odds = computeUpgraderOdds(stakeValue, targetValue, direction, effectiveEdgePct);
   if (!odds.valid) {
     throw new Error(odds.reason || 'Invalid upgrade target.');
   }
@@ -3881,6 +3984,7 @@ export function playUpgraderServer(
     roll,
     winChance: odds.winChance,
     multiplier: odds.multiplier,
+    houseEdgePct: odds.houseEdgePct,
     direction,
     winThreshold: odds.winThreshold,
     stakeValue: odds.stakeValue,
@@ -4708,6 +4812,7 @@ export function exportFullStoreBackup(): {
   snapshot.pendingProofClaims = {};
   if (snapshot.autoBotSettings) {
     snapshot.autoBotSettings.botSecret = '';
+    snapshot.autoBotSettings.depositWebhookUrl = '';
   }
   return {
     version: 1,
@@ -5959,6 +6064,9 @@ function ensureAutoBotSettingsStore(): StoredAutoBotSettings {
       maxAutoWithdrawGems: 500_000_000_000,
       botSecret: '',
       lastSeenAtMs: null,
+      depositWebhookUrl: '',
+      depositChannelId: '',
+      lastAnnouncedOnline: false,
     };
   }
   const envSecret = (process.env['AUTO_BOT_SECRET'] || '').trim();
@@ -5973,6 +6081,12 @@ export function getEffectiveAutoBotSecretServer(): string {
   const envSecret = (process.env['AUTO_BOT_SECRET'] || '').trim();
   if (envSecret) return envSecret;
   return ensureAutoBotSettingsStore().botSecret;
+}
+
+export function getEffectiveAutoBotWebhookUrlServer(): string {
+  const envWebhook = (process.env['DISCORD_DEPOSIT_WEBHOOK_URL'] || '').trim();
+  if (envWebhook) return envWebhook;
+  return (ensureAutoBotSettingsStore().depositWebhookUrl || '').trim();
 }
 
 export function verifyAutoBotSecretServer(candidate: unknown): boolean {
@@ -5996,7 +6110,17 @@ export function getAutoBotConfigServer(nowMs: number = Date.now()): AutoBotConfi
       : activeSecret
         ? '••••••'
         : '';
+  const activeWebhook = getEffectiveAutoBotWebhookUrlServer();
+  const webhookPreview =
+    activeWebhook.length > 16
+      ? `https://discord.com/api/webhooks/•••${activeWebhook.slice(-8)}`
+      : activeWebhook
+        ? '••••••'
+        : '';
   const lastSeenAtMs = settings.lastSeenAtMs || null;
+  const isOnline = Boolean(lastSeenAtMs && nowMs - lastSeenAtMs <= BOT_ONLINE_WINDOW_MS);
+  const effectiveMode: 'auto' | 'manual' =
+    settings.enabled && settings.autoApproveDeposits && isOnline ? 'auto' : 'manual';
   return {
     enabled: settings.enabled,
     autoApproveDeposits: settings.autoApproveDeposits,
@@ -6004,10 +6128,14 @@ export function getAutoBotConfigServer(nowMs: number = Date.now()): AutoBotConfi
     maxAutoWithdrawGems: settings.maxAutoWithdrawGems,
     holderRobloxUsername: getSiteConfigServer().holderRobloxUsername,
     lastSeenAtMs,
-    isOnline: Boolean(lastSeenAtMs && nowMs - lastSeenAtMs <= BOT_ONLINE_WINDOW_MS),
+    isOnline,
+    effectiveMode,
     secretConfiguredViaEnv: Boolean(envSecret),
     hasSecret: Boolean(activeSecret),
     secretPreview: preview,
+    depositWebhookConfigured: Boolean(activeWebhook),
+    depositWebhookPreview: webhookPreview,
+    depositChannelId: settings.depositChannelId || '',
   };
 }
 
@@ -6016,6 +6144,8 @@ export function updateAutoBotConfigServer(patch: {
   autoApproveDeposits?: boolean;
   autoFulfillWithdrawals?: boolean;
   maxAutoWithdrawGems?: number;
+  depositWebhookUrl?: string;
+  depositChannelId?: string;
 }): AutoBotConfig {
   const settings = ensureAutoBotSettingsStore();
   if (typeof patch.enabled === 'boolean') settings.enabled = patch.enabled;
@@ -6027,6 +6157,13 @@ export function updateAutoBotConfigServer(patch: {
   }
   if (typeof patch.maxAutoWithdrawGems === 'number' && Number.isFinite(patch.maxAutoWithdrawGems)) {
     settings.maxAutoWithdrawGems = Math.max(0, Math.round(patch.maxAutoWithdrawGems));
+  }
+  if (typeof patch.depositWebhookUrl === 'string') {
+    settings.depositWebhookUrl = patch.depositWebhookUrl.trim();
+  }
+  if (typeof patch.depositChannelId === 'string') {
+    const cleanChan = patch.depositChannelId.trim();
+    settings.depositChannelId = /^\d{15,22}$/.test(cleanChan) ? cleanChan : '';
   }
   persistStore();
   return getAutoBotConfigServer();
@@ -6048,6 +6185,34 @@ export function recordAutoBotHeartbeatServer(nowMs: number = Date.now()): AutoBo
   settings.lastSeenAtMs = nowMs;
   persistStore();
   return getAutoBotConfigServer(nowMs);
+}
+
+export function setAutoBotOfflineServer(): AutoBotConfig {
+  const settings = ensureAutoBotSettingsStore();
+  settings.lastSeenAtMs = null;
+  persistStore();
+  return getAutoBotConfigServer();
+}
+
+export function consumeAutoBotPresenceTransitionServer(
+  nowMs: number = Date.now()
+): 'online' | 'offline' | null {
+  const settings = ensureAutoBotSettingsStore();
+  const isNowOnline = Boolean(
+    settings.lastSeenAtMs && nowMs - settings.lastSeenAtMs <= BOT_ONLINE_WINDOW_MS
+  );
+  const wasAnnouncedOnline = Boolean(settings.lastAnnouncedOnline);
+  if (isNowOnline && !wasAnnouncedOnline) {
+    settings.lastAnnouncedOnline = true;
+    persistStore();
+    return 'online';
+  }
+  if (!isNowOnline && wasAnnouncedOnline) {
+    settings.lastAnnouncedOnline = false;
+    persistStore();
+    return 'offline';
+  }
+  return null;
 }
 
 export function appendAutoBotLogServer(entry: Omit<AutoBotLogEntry, 'id' | 'createdAtMs'> & { createdAtMs?: number }): AutoBotLogEntry {

@@ -93,6 +93,7 @@ export function DepositModal({
   const [lastTradeId, setLastTradeId] = useState<string | null>(null);
   const [lastTicketUrl, setLastTicketUrl] = useState<string | null>(null);
   const [lastTicketNotice, setLastTicketNotice] = useState<string | null>(null);
+  const [autoBotMode, setAutoBotMode] = useState<'auto' | 'manual'>('manual');
 
   const holderUsername = siteConfig.holderRobloxUsername?.trim() || 'littlechimp_og';
 
@@ -102,6 +103,19 @@ export function DepositModal({
     if (discordUsername && !discordContact) {
       setDiscordContact(discordUsername);
     }
+
+    const fetchBotMode = () => {
+      fetch('/api/bot/public-status')
+        .then((r) => r.json())
+        .then((data) => {
+          if (active && (data?.mode === 'auto' || data?.mode === 'manual')) {
+            setAutoBotMode(data.mode);
+          }
+        })
+        .catch(() => {});
+    };
+    fetchBotMode();
+    const botPoll = window.setInterval(fetchBotMode, 20_000);
 
     if (siteConfig.holderRobloxUsername) {
       lookupRobloxAccount(siteConfig.holderRobloxUsername)
@@ -114,6 +128,7 @@ export function DepositModal({
     }
     return () => {
       active = false;
+      window.clearInterval(botPoll);
     };
   }, [open, discordUsername, siteConfig.holderRobloxUsername]);
 
@@ -378,6 +393,20 @@ export function DepositModal({
                   </div>
 
                   <div className="flex items-center gap-2 flex-wrap">
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-lg border ${
+                        autoBotMode === 'auto'
+                          ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-300'
+                          : 'bg-amber-500/12 border-amber-500/35 text-amber-300'
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          autoBotMode === 'auto' ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                        }`}
+                      />
+                      {autoBotMode === 'auto' ? 'Auto-Deposit Online' : 'Manual Mode (Ticket)'}
+                    </span>
                     <span
                       className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border ${
                         siteConfig.queueOpen

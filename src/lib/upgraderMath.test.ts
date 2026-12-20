@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  UPGRADER_DIFFICULTY_PRESETS,
   UPGRADER_HOUSE_EDGE_PCT,
   UPGRADER_RTP,
+  clampUpgraderHouseEdgePct,
   computeNeedleStopAngle,
   computeRollFromSeedHex,
   computeTargetFromChance,
   computeTargetFromMultiplier,
   computeUpgraderOdds,
   evaluateUpgraderOutcome,
+  inferUpgraderModeFromEdge,
+  resolveEffectiveUpgraderEdge,
 } from './upgraderMath.ts';
 
 test('upgrader applies 12% house edge (88% RTP) accurately', () => {
@@ -85,4 +89,65 @@ test('computeNeedleStopAngle places roll precisely around dial circumference', (
   assert.equal(computeNeedleStopAngle(25, 6), 2250);
   assert.equal(computeNeedleStopAngle(50, 6), 2340);
   assert.equal(computeNeedleStopAngle(75, 6), 2430);
+});
+
+test('configurable house edge presets clamp and recalculate exact honest odds', () => {
+  assert.equal(clampUpgraderHouseEdgePct(1), 5);
+  assert.equal(clampUpgraderHouseEdgePct(95), 60);
+  assert.equal(clampUpgraderHouseEdgePct('bad', 25), 25);
+
+  assert.equal(inferUpgraderModeFromEdge(UPGRADER_DIFFICULTY_PRESETS.normal.houseEdgePct), 'normal');
+  assert.equal(inferUpgraderModeFromEdge(UPGRADER_DIFFICULTY_PRESETS.hard.houseEdgePct), 'hard');
+  assert.equal(inferUpgraderModeFromEdge(UPGRADER_DIFFICULTY_PRESETS.very_hard.houseEdgePct), 'very_hard');
+  assert.equal(inferUpgraderModeFromEdge(UPGRADER_DIFFICULTY_PRESETS.extreme.houseEdgePct), 'extreme');
+  assert.equal(inferUpgraderModeFromEdge(28), 'custom');
+
+  // 2x odds across difficulty presets:
+  assert.equal(computeUpgraderOdds(1_000_000, 2_000_000, 'under', 12).winChance, 44);
+  assert.equal(computeUpgraderOdds(1_000_000, 2_000_000, 'under', 25).winChance, 37.5);
+  assert.equal(computeUpgraderOdds(1_000_000, 2_000_000, 'under', 35).winChance, 32.5);
+  assert.equal(computeUpgraderOdds(1_000_000, 2_000_000, 'under', 50).winChance, 25);
+  assert.equal(computeUpgraderOdds(1_000_000, 2_000_000, 'under', 50).houseEdgePct, 50);
+
+  // Target from chance respects higher house edge (25% chance at 50% edge => 2x)
+  assert.equal(computeTargetFromChance(1_000_000, 25, 50), 2_000_000);
+});
+
+test('resolveEffectiveUpgraderEdge applies Titanic and Gargantuan overrides cleanly', () => {
+  const settings = {
+    houseEdgePct: 12,
+    titanicHouseEdgePct: 40,
+    gargantuanHouseEdgePct: 55,
+  };
+
+  assert.deepEqual(resolveEffectiveUpgraderEdge(settings, []), {
+    houseEdgePct: 12,
+    appliedTier: 'base',
+  });
+  assert.deepEqual(
+    resolveEffectiveUpgraderEdge(settings, [{ name: 'Huge Hell Rock', rarity: 'Huge' }]),
+    { houseEdgePct: 12, appliedTier: 'base' }
+  );
+  assert.deepEqual(
+    resolveEffectiveUpgraderEdge(settings, [
+      { name: 'Huge Hell Rock', rarity: 'Huge' },
+      { name: 'Titanic Cat', rarity: 'Titanic' },
+    ]),
+    { houseEdgePct: 40, appliedTier: 'titanic' }
+  );
+  assert.deepEqual(
+    resolveEffectiveUpgraderEdge(settings, [
+      { name: 'Titanic Cat', rarity: 'Titanic' },
+      { name: 'Gargantuan Dragon', rarity: 'Gargantuan' },
+    ]),
+    { houseEdgePct: 55, appliedTier: 'gargantuan' }
+  );
+  // If base edge is already stricter than Titanic override, base edge wins
+  assert.deepEqual(
+    resolveEffectiveUpgraderEdge(
+      { houseEdgePct: 50, titanicHouseEdgePct: 30, gargantuanHouseEdgePct: null },
+      [{ name: 'Titanic Cat', rarity: 'Titanic' }]
+    ),
+    { houseEdgePct: 50, appliedTier: 'base' }
+  );
 });

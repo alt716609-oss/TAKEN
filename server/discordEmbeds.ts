@@ -411,3 +411,198 @@ export function buildRainAnnouncementPayload(
     files,
   };
 }
+
+export function isValidDiscordWebhookUrl(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  return /^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d{15,22}\/[A-Za-z0-9._-]{20,160}$/.test(
+    trimmed
+  );
+}
+
+export interface AutoDepositEmbedInput {
+  robloxUsername: string;
+  robloxAvatarUrl?: string;
+  pets: PetItem[];
+  gemAmount: number;
+  newBalanceGems: number;
+  source: 'mailbox' | 'trade';
+  tradeId: string;
+  holderRobloxUsername: string;
+  isTest?: boolean;
+  timestampMs?: number;
+}
+
+export function buildAutoDepositEmbedPayload(
+  input: AutoDepositEmbedInput,
+  publicSiteUrl?: string
+): {
+  content: string;
+  embeds: Array<Record<string, unknown>>;
+  files: DiscordEmbedAttachmentFile[];
+} {
+  const cleanSiteUrl =
+    publicSiteUrl && /^https?:\/\//i.test(publicSiteUrl)
+      ? publicSiteUrl.replace(/\/+$/, '')
+      : 'https://nine9flip.onrender.com';
+
+  const pets = Array.isArray(input.pets) ? input.pets : [];
+  const gemAmount = Math.max(0, Math.round(Number(input.gemAmount) || 0));
+  const petRapTotal = pets.reduce((sum, p) => sum + Math.max(0, Number(p.value) || 0), 0);
+  const totalValue = petRapTotal + gemAmount;
+  const featuredPet = pickFeaturedGiveawayPet(pets);
+
+  const files: DiscordEmbedAttachmentFile[] = [];
+  let heroImageUrl: string | undefined;
+
+  if (featuredPet) {
+    const petMedia = resolvePetEmbedMedia(featuredPet, 'auto-deposit-pet.jpg', cleanSiteUrl);
+    if (petMedia.url) {
+      heroImageUrl = petMedia.url;
+      if (petMedia.file) files.push(petMedia.file);
+    }
+  } else {
+    const gemsMedia = resolveGemsImageMedia(cleanSiteUrl);
+    heroImageUrl = gemsMedia.url;
+    if (gemsMedia.file) files.push(gemsMedia.file);
+  }
+
+  let color = 0x10b981; // emerald for pure gems
+  let badge = '💎 GEMS DEPOSIT CREDITED';
+  if (featuredPet?.rarity === 'Gargantuan') {
+    color = 0xf43f5e;
+    badge = '🔥 GARGANTUAN DEPOSIT!';
+  } else if (featuredPet?.rarity === 'Titanic') {
+    color = 0x38bdf8;
+    badge = '👑 TITANIC DEPOSIT!';
+  } else if (featuredPet?.rarity === 'Huge') {
+    color = 0xf59e0b;
+    badge = '✨ HUGE DEPOSIT!';
+  } else if (featuredPet?.rarity === 'Exclusive') {
+    color = 0xa855f7;
+    badge = '⭐ EXCLUSIVE DEPOSIT!';
+  }
+
+  const petLines = pets.slice(0, 8).map(
+    (p) => `• **[${p.rarity}] ${p.name}** — \`${formatCompactDiscordGems(p.value)} RAP\``
+  );
+  if (pets.length > 8) {
+    petLines.push(`• *+${pets.length - 8} more pet(s)*`);
+  }
+
+  const titlePrefix = input.isTest ? '[TEST] ' : '';
+  const headline = featuredPet
+    ? `${titlePrefix}${badge} — ${featuredPet.name}${pets.length > 1 ? ` (+${pets.length - 1} more)` : ''}`
+    : `${titlePrefix}${badge} — ${formatCompactDiscordGems(gemAmount)} Gems`;
+
+  const descriptionParts: string[] = [
+    `**@${input.robloxUsername || 'Player'}** deposited into **@${input.holderRobloxUsername || 'littlechimp_og'}** via **${input.source === 'trade' ? 'In-Game Trade' : 'PS99 Mailbox'}** and was credited **instantly**!`,
+  ];
+  if (petLines.length > 0) {
+    descriptionParts.push(`\n**🐾 Deposited Pet${pets.length === 1 ? '' : 's'}:**\n${petLines.join('\n')}`);
+  }
+
+  const embed: Record<string, unknown> = {
+    color,
+    author: {
+      name: input.isTest
+        ? '99flip • AUTO-DEPOSIT TEST ALERT'
+        : '99flip • AUTO-DEPOSIT BOT (INSTANT)',
+      url: cleanSiteUrl,
+    },
+    title: headline.slice(0, 256),
+    url: cleanSiteUrl,
+    description: descriptionParts.join('\n').slice(0, 3800),
+    fields: [
+      {
+        name: '💰 Total Value',
+        value: `**${formatCompactDiscordGems(totalValue)}** Gems/RAP`,
+        inline: true,
+      },
+      {
+        name: '💎 Gems Sent',
+        value: gemAmount > 0 ? `**${gemAmount.toLocaleString()}**` : '`0`',
+        inline: true,
+      },
+      {
+        name: '🏦 New Vault Balance',
+        value: `**${formatCompactDiscordGems(input.newBalanceGems)}** Gems`,
+        inline: true,
+      },
+      {
+        name: '📦 Source',
+        value: input.source === 'trade' ? 'PS99 Trade' : 'PS99 Mailbox',
+        inline: true,
+      },
+      {
+        name: '🧾 Ticket ID',
+        value: `\`#${String(input.tradeId || '').slice(-8) || 'AUTO'}\``,
+        inline: true,
+      },
+      {
+        name: '⚡ Mode',
+        value: 'Auto-Deposit (Instant)',
+        inline: true,
+      },
+    ],
+    footer: {
+      text: `99flip Auto-Deposit Bot • Holder @${input.holderRobloxUsername || 'littlechimp_og'}`,
+    },
+    timestamp: new Date(input.timestampMs || Date.now()).toISOString(),
+  };
+
+  if (heroImageUrl) {
+    embed.image = { url: heroImageUrl };
+  }
+  if (input.robloxAvatarUrl && /^https?:\/\//i.test(input.robloxAvatarUrl)) {
+    embed.thumbnail = { url: input.robloxAvatarUrl };
+  }
+
+  const highlightNote =
+    featuredPet?.rarity === 'Gargantuan' || featuredPet?.rarity === 'Titanic'
+      ? `🚨 **HIGH-TIER ${featuredPet.rarity.toUpperCase()} DEPOSIT** by **@${input.robloxUsername}**!`
+      : `🤖 **Auto-Deposit Credited** — **@${input.robloxUsername}** (+${formatCompactDiscordGems(totalValue)})`;
+
+  return {
+    content: input.isTest ? `🧪 **Test Embed Preview** — ${highlightNote}` : highlightNote,
+    embeds: [embed],
+    files,
+  };
+}
+
+export function buildAutoBotStatusEmbedPayload(
+  status: 'online' | 'offline',
+  holderRobloxUsername: string,
+  publicSiteUrl?: string
+): {
+  content: string;
+  embeds: Array<Record<string, unknown>>;
+} {
+  const cleanSiteUrl =
+    publicSiteUrl && /^https?:\/\//i.test(publicSiteUrl)
+      ? publicSiteUrl.replace(/\/+$/, '')
+      : 'https://nine9flip.onrender.com';
+  const online = status === 'online';
+  return {
+    content: online
+      ? `🟢 **Auto-Deposit Bot is ONLINE** — Instant mailbox deposits active!`
+      : `🟡 **Auto-Deposit Bot is OFFLINE** — Switched automatically to **Manual Ticket Mode**.`,
+    embeds: [
+      {
+        color: online ? 0x10b981 : 0xf59e0b,
+        title: online
+          ? '🟢 Auto-Deposit Mode: ONLINE'
+          : '🟡 Auto-Deposit Mode: OFFLINE (Manual Fallback)',
+        url: cleanSiteUrl,
+        description: online
+          ? `Your PC holder bot (**@${holderRobloxUsername}**) just connected. Incoming PS99 Mailbox deposits are now credited **automatically** with live Discord embed alerts.`
+          : `No heartbeat received from **@${holderRobloxUsername}** (PC turned off or script closed). The site has automatically switched back to **Manual Mode** — deposits now open Discord tickets for Owner review.`,
+        footer: {
+          text: '99flip Auto-Deposit Monitor',
+        },
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  };
+}

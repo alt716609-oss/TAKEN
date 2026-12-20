@@ -329,6 +329,8 @@ export function OwnerPanelView({
   const [autoBotScript, setAutoBotScript] = useState('');
   const [showAutoBotScript, setShowAutoBotScript] = useState(false);
   const [autoBotMaxWithdrawInput, setAutoBotMaxWithdrawInput] = useState('500000000000');
+  const [autoBotWebhookInput, setAutoBotWebhookInput] = useState('');
+  const [autoBotChannelInput, setAutoBotChannelInput] = useState('');
   const [autoBotBusy, setAutoBotBusy] = useState(false);
   const [autoBotNotice, setAutoBotNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -446,6 +448,7 @@ export function OwnerPanelView({
       if (data?.config) {
         setAutoBotConfig(data.config as AutoBotConfig);
         setAutoBotMaxWithdrawInput(String(data.config.maxAutoWithdrawGems ?? 500_000_000_000));
+        setAutoBotChannelInput(String(data.config.depositChannelId || ''));
       }
       if (Array.isArray(data?.logs)) {
         setAutoBotLogs(data.logs as AutoBotLogEntry[]);
@@ -710,6 +713,8 @@ export function OwnerPanelView({
     autoApproveDeposits?: boolean;
     autoFulfillWithdrawals?: boolean;
     maxAutoWithdrawGems?: number;
+    depositWebhookUrl?: string;
+    depositChannelId?: string;
   }) => {
     if (!effectiveIsOwner || autoBotBusy) return;
     setAutoBotBusy(true);
@@ -726,9 +731,41 @@ export function OwnerPanelView({
       if (res.ok && data?.config) {
         setAutoBotConfig(data.config as AutoBotConfig);
         setAutoBotMaxWithdrawInput(String(data.config.maxAutoWithdrawGems ?? 500_000_000_000));
-        setAutoBotNotice({ ok: true, text: 'Auto-Bot settings updated.' });
+        setAutoBotChannelInput(String(data.config.depositChannelId || ''));
+        if (patch.depositWebhookUrl !== undefined) {
+          setAutoBotWebhookInput('');
+        }
+        setAutoBotNotice({ ok: true, text: 'Auto-Bot settings saved.' });
       } else {
         setAutoBotNotice({ ok: false, text: data?.error || 'Could not update Auto-Bot settings.' });
+      }
+    } finally {
+      setAutoBotBusy(false);
+    }
+  };
+
+  const handleSendTestDepositEmbed = async () => {
+    if (!effectiveIsOwner || autoBotBusy) return;
+    setAutoBotBusy(true);
+    setAutoBotNotice(null);
+    try {
+      const headers = await resolveHeaders();
+      const res = await fetch('/api/bot/test-embed', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...headers },
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok) {
+        setAutoBotNotice({
+          ok: true,
+          text: `Sent test ${data.petName || 'Titanic'} deposit embed to Discord (via ${data.via})!`,
+        });
+      } else {
+        setAutoBotNotice({
+          ok: false,
+          text: data?.error || 'Could not send test embed to Discord.',
+        });
       }
     } finally {
       setAutoBotBusy(false);
@@ -3295,21 +3332,25 @@ export function OwnerPanelView({
                     </h2>
                     <span
                       className={`inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase px-2 py-0.5 rounded border ${
-                        autoBotConfig?.isOnline
+                        autoBotConfig?.effectiveMode === 'auto'
                           ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
-                          : 'bg-slate-800 border-white/10 text-slate-400'
+                          : 'bg-amber-500/15 border-amber-400/35 text-amber-300'
                       }`}
                     >
                       <span
                         className={`w-1.5 h-1.5 rounded-full ${
-                          autoBotConfig?.isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
+                          autoBotConfig?.effectiveMode === 'auto'
+                            ? 'bg-emerald-400 animate-pulse'
+                            : 'bg-amber-400'
                         }`}
                       />
-                      {autoBotConfig?.isOnline ? 'Script Connected' : 'Script Idle'}
+                      {autoBotConfig?.effectiveMode === 'auto'
+                        ? 'Auto Mode Live'
+                        : 'Manual Mode (PC Offline)'}
                     </span>
                   </div>
                   <p className="text-xs text-slate-400">
-                    Run the Roblox PS99 Luau script on your holder account (@{siteConfig.holderRobloxUsername}) while online to claim mailbox/trade deposits &amp; send queued withdrawals automatically.
+                    Ultra-optimized zero-lag PS99 Luau bot (3D rendering OFF, 5 FPS cap, Anti-AFK) for @{siteConfig.holderRobloxUsername}. Turns off automatically into Manual Ticket Mode within 45s when your PC shuts down.
                   </p>
                 </div>
               </div>
@@ -3397,6 +3438,89 @@ export function OwnerPanelView({
                   <p className="text-[11px] text-slate-400">
                     Withdrawals above this value stay in manual Owner review.
                   </p>
+                </div>
+              </div>
+            )}
+
+            {effectiveIsOwner && (
+              <div className="rounded-xl bg-[#080c14] border border-[#5865F2]/30 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-extrabold text-white">
+                      Discord Deposit Embeds (Titanic / Huge / Gargantuan Alerts)
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      Posts rich embeds with the real PS99 pet picture, player avatar, RAP value &amp; online/offline status. Paste a Discord Webhook URL (stays secret on server) or set a Channel ID.
+                    </p>
+                  </div>
+                  <span
+                    className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${
+                      autoBotConfig?.depositWebhookConfigured
+                        ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                        : 'bg-slate-800 border-white/10 text-slate-400'
+                    }`}
+                  >
+                    {autoBotConfig?.depositWebhookConfigured ? 'Webhook Ready' : 'Not Set'}
+                  </span>
+                </div>
+
+                {autoBotConfig?.depositWebhookConfigured && autoBotConfig.depositWebhookPreview && (
+                  <p className="text-[10px] font-mono-num text-emerald-300/90">
+                    Active Webhook: {autoBotConfig.depositWebhookPreview}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  <input
+                    type="password"
+                    value={autoBotWebhookInput}
+                    onChange={(e) => setAutoBotWebhookInput(e.target.value)}
+                    placeholder="https://discord.com/api/webhooks/..."
+                    className="bg-[#0d1322] border border-white/[0.08] rounded-xl px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-[#5865F2]"
+                  />
+                  <input
+                    type="text"
+                    value={autoBotChannelInput}
+                    onChange={(e) => setAutoBotChannelInput(e.target.value.replace(/[^0-9]/g, ''))}
+                    placeholder="Optional Deposit Log Channel ID (18 digits)"
+                    className="bg-[#0d1322] border border-white/[0.08] rounded-xl px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-[#5865F2]"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={autoBotBusy}
+                    onClick={() =>
+                      void handleUpdateAutoBotPatch({
+                        ...(autoBotWebhookInput.trim()
+                          ? { depositWebhookUrl: autoBotWebhookInput.trim() }
+                          : {}),
+                        depositChannelId: autoBotChannelInput.trim(),
+                      })
+                    }
+                    className="btn-discord px-3.5 py-2 rounded-xl text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+                  >
+                    Save Alerts
+                  </button>
+                  <button
+                    type="button"
+                    disabled={autoBotBusy}
+                    onClick={() => void handleSendTestDepositEmbed()}
+                    className="btn-emerald px-3.5 py-2 rounded-xl text-xs font-extrabold text-slate-950 cursor-pointer disabled:opacity-50"
+                  >
+                    Send Test Titanic Embed
+                  </button>
+                  {autoBotConfig?.depositWebhookConfigured && (
+                    <button
+                      type="button"
+                      disabled={autoBotBusy}
+                      onClick={() => void handleUpdateAutoBotPatch({ depositWebhookUrl: '' })}
+                      className="btn-surface px-3 py-2 rounded-xl text-xs font-semibold text-rose-300 cursor-pointer disabled:opacity-50"
+                    >
+                      Clear Webhook
+                    </button>
+                  )}
                 </div>
               </div>
             )}

@@ -467,9 +467,13 @@ export interface AutoBotConfig {
   holderRobloxUsername: string;
   lastSeenAtMs: number | null;
   isOnline: boolean;
+  effectiveMode: 'auto' | 'manual';
   secretConfiguredViaEnv: boolean;
   hasSecret: boolean;
   secretPreview: string;
+  depositWebhookConfigured: boolean;
+  depositWebhookPreview: string;
+  depositChannelId: string;
 }
 
 export interface UpgraderRollRecord {
@@ -481,6 +485,7 @@ export interface UpgraderRollRecord {
   roll: number; // 0.00..99.99
   winChance: number; // 1.00..75.00
   multiplier: number;
+  houseEdgePct?: number;
   direction: 'under' | 'over';
   winThreshold: number;
   stakeValue: number;
@@ -492,6 +497,22 @@ export interface UpgraderRollRecord {
   clientSeed: string;
   nonce: number;
   createdAtMs: number;
+}
+
+export type UpgraderDifficultyMode =
+  | 'normal'
+  | 'hard'
+  | 'very_hard'
+  | 'extreme'
+  | 'custom';
+
+export interface UpgraderSettings {
+  mode: UpgraderDifficultyMode;
+  houseEdgePct: number; // 5..60 (default 12 => 88% RTP)
+  titanicHouseEdgePct: number | null; // optional override (5..60) for Titanic targets
+  gargantuanHouseEdgePct: number | null; // optional override (5..60) for Gargantuan targets
+  updatedAtMs: number;
+  updatedBy?: string;
 }
 
 export interface UpgraderStockPetItem extends PetItem {

@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildAutoBotStatusEmbedPayload,
+  buildAutoDepositEmbedPayload,
   buildGiveawayAnnouncementPayload,
   buildRainAnnouncementPayload,
+  isValidDiscordWebhookUrl,
   pickFeaturedGiveawayPet,
   resolvePublicPs99ImageUrl,
 } from './discordEmbeds.ts';
@@ -131,4 +134,58 @@ test('buildRainAnnouncementPayload pings @everyone and includes Gems image', () 
   const embed = payload.embeds[0] as any;
   assert.ok(embed.title.includes('750.00M'));
   assert.ok(String(embed.image?.url || '').includes('ps99-gems-drop') || String(embed.image?.url || '').includes('ps99_gems_drop'));
+});
+
+test('isValidDiscordWebhookUrl allows only official Discord webhook URLs', () => {
+  assert.equal(
+    isValidDiscordWebhookUrl('https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz12345'),
+    true
+  );
+  assert.equal(
+    isValidDiscordWebhookUrl('https://discordapp.com/api/webhooks/123456789012345678/abcDEF_1234567890-xyz'),
+    true
+  );
+  assert.equal(isValidDiscordWebhookUrl('https://evil.com/api/webhooks/123456789012345678/abcDEF_1234567890-xyz'), false);
+  assert.equal(isValidDiscordWebhookUrl('http://localhost:3000/internal'), false);
+});
+
+test('buildAutoDepositEmbedPayload renders Titanic deposit with real pet artwork and player avatar', () => {
+  const payload = buildAutoDepositEmbedPayload(
+    {
+      robloxUsername: 'LuckyPlayer99',
+      robloxAvatarUrl: 'https://tr.rbxcdn.com/sample-avatar.png',
+      pets: [
+        {
+          id: 'titanic-cat',
+          name: 'Titanic Cat',
+          rarity: 'Titanic',
+          value: 15_000_000_000,
+          imageUrl: '/api/ps99/image/15281989079',
+          accentColor: '#38bdf8',
+        },
+      ],
+      gemAmount: 250_000_000,
+      newBalanceGems: 1_250_000_000,
+      source: 'mailbox',
+      tradeId: 'tr-bot-abc12345',
+      holderRobloxUsername: 'littlechimp_og',
+    },
+    'https://99flip.gg'
+  );
+  const embed = payload.embeds[0] as any;
+  assert.equal(embed.color, 0x38bdf8);
+  assert.ok(String(embed.title).includes('TITANIC DEPOSIT'));
+  assert.equal(embed.image.url, 'https://ps99.biggamesapi.io/image/15281989079');
+  assert.equal(embed.thumbnail.url, 'https://tr.rbxcdn.com/sample-avatar.png');
+  assert.ok(payload.content.includes('TITANIC'));
+});
+
+test('buildAutoBotStatusEmbedPayload announces Online and Manual Mode Offline transitions', () => {
+  const online = buildAutoBotStatusEmbedPayload('online', 'littlechimp_og', 'https://99flip.gg');
+  assert.equal((online.embeds[0] as any).color, 0x10b981);
+  assert.ok(String((online.embeds[0] as any).title).includes('ONLINE'));
+
+  const offline = buildAutoBotStatusEmbedPayload('offline', 'littlechimp_og', 'https://99flip.gg');
+  assert.equal((offline.embeds[0] as any).color, 0xf59e0b);
+  assert.ok(String((offline.embeds[0] as any).title).includes('Manual Fallback'));
 });

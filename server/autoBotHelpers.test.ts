@@ -13,13 +13,16 @@ import {
   resolveBotIncomingPets,
 } from './autoBotHelpers.ts';
 import {
+  consumeAutoBotPresenceTransitionServer,
   findStoredUserByUid,
   getAutoBotConfigServer,
   getEffectiveAutoBotSecretServer,
   getTradeTicket,
   listAutoBotLogsServer,
+  recordAutoBotHeartbeatServer,
   rotateAutoBotSecretServer,
   saveTradeTicket,
+  setAutoBotOfflineServer,
   updateAutoBotConfigServer,
   upsertRobloxProfile,
   verifyAutoBotSecretServer,
@@ -210,7 +213,7 @@ describe('server/autoBotHelpers auto-deposit, auto-withdraw, and Luau script bui
     assert.ok(listAutoBotLogsServer().length >= 4);
   });
 
-  it('validates bot secrets, rotation, toggles, and generates configured Luau script', () => {
+  it('validates bot secrets, rotation, toggles, and generates ultra-optimized Luau script', () => {
     const initialSecret = getEffectiveAutoBotSecretServer();
     assert.ok(initialSecret.startsWith('99flip_bot_'));
     assert.equal(verifyAutoBotSecretServer(initialSecret), true);
@@ -238,5 +241,33 @@ describe('server/autoBotHelpers auto-deposit, auto-withdraw, and Luau script bui
     assert.ok(script.includes(`BOT_SECRET = "${rotated.secret}"`));
     assert.ok(script.includes('/api/bot/auto-deposit'));
     assert.ok(script.includes('/api/bot/withdrawals/pending'));
+    assert.ok(script.includes('Set3dRenderingEnabled(false)'));
+    assert.ok(script.includes('setfpscap'));
+    assert.ok(script.includes('VirtualUser'));
+    assert.ok(script.includes('/api/bot/offline'));
+    assert.ok(!script.includes('discord.com/api/webhooks'));
+  });
+
+  it('switches automatically between auto mode and manual mode when PC goes offline', () => {
+    assert.equal(getAutoBotConfigServer().effectiveMode, 'manual');
+
+    const now = Date.now();
+    const online = recordAutoBotHeartbeatServer(now);
+    assert.equal(online.isOnline, true);
+    assert.equal(online.effectiveMode, 'auto');
+    assert.equal(consumeAutoBotPresenceTransitionServer(now), 'online');
+    assert.equal(consumeAutoBotPresenceTransitionServer(now), null);
+
+    // Simulate PC shutting off (heartbeat expired >45s ago)
+    const expiredConfig = getAutoBotConfigServer(now + 60_000);
+    assert.equal(expiredConfig.isOnline, false);
+    assert.equal(expiredConfig.effectiveMode, 'manual');
+    assert.equal(consumeAutoBotPresenceTransitionServer(now + 60_000), 'offline');
+
+    // Clean stop flips immediately to manual
+    recordAutoBotHeartbeatServer(now);
+    const offline = setAutoBotOfflineServer();
+    assert.equal(offline.isOnline, false);
+    assert.equal(offline.effectiveMode, 'manual');
   });
 });

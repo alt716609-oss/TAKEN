@@ -76,6 +76,7 @@ import {
   getTaxTreasuryServer,
   getTradeTicket,
   getUpgraderPoolServer,
+  getUpgraderSettingsServer,
   giveawayFromTaxServer,
   importAndMergeStoreBackup,
   isUidRemovedServer,
@@ -109,6 +110,7 @@ import {
   restoreOwnerDirectoryFromBackupIfWiped,
   restoreRemovedUserServer,
   restoreUserFromBackupIfWiped,
+  updateUpgraderSettingsServer,
   sendGemTipServer,
   MIN_TIP_GEMS,
   addLaunchIdeaServer,
@@ -136,11 +138,14 @@ import {
   upsertRegisteredUserSnapshot,
   upsertRobloxProfile,
   verifyAutoBotSecretServer,
+  consumeAutoBotPresenceTransitionServer,
   getAutoBotConfigServer,
   getEffectiveAutoBotSecretServer,
+  getEffectiveAutoBotWebhookUrlServer,
   listAutoBotLogsServer,
   recordAutoBotHeartbeatServer,
   rotateAutoBotSecretServer,
+  setAutoBotOfflineServer,
   type DiscordTicketTrade,
   type StoredUserPermissions,
   type StoredUserRole,
@@ -172,6 +177,12 @@ import {
   listPendingBotWithdrawalsServer,
   processAutoDepositFromBotServer,
 } from './server/autoBotHelpers.ts';
+import {
+  buildAutoBotStatusEmbedPayload,
+  buildAutoDepositEmbedPayload,
+  isValidDiscordWebhookUrl,
+  type DiscordEmbedAttachmentFile,
+} from './server/discordEmbeds.ts';
 import {
   createGiveawayHumanChallenge,
   getTurnstilePublicConfig,
@@ -1231,14 +1242,18 @@ app.post('/api/roblox/verify-bio', async (req, res) => {
           maxAge: 14 * 24 * 60 * 60 * 1000,
         });
 
-        const canonicalUid = profile.canonicalUid || `roblox_${userId}`;
+        const canonicalUid = linkedProfile.canonicalUid || `roblox_${userId}`;
+        const isRobloxOwner =
+          linkedProfile.robloxUsername.trim().toLowerCase() === OWNER_ROBLOX_USERNAME;
         const sigResult = trackUserAuthSignature(req, res, {
           uid: canonicalUid,
           robloxId: userId,
-          username: profile.robloxUsername,
-          avatarUrl: profile.avatarUrl,
+          discordId: discordSession.discordUser.id,
+          username: linkedProfile.robloxUsername,
+          discordUsername: discordSession.discordUser.username,
+          avatarUrl: linkedProfile.avatarUrl,
         });
-        if (!isRobloxOwner && isUidRemovedServer(canonicalUid, userId)) {
+        if (!isRobloxOwner && isUidRemovedServer(canonicalUid, userId, discordSession.discordUser.id)) {
           res.clearCookie(ROBLOX_SESSION_COOKIE_NAME, getBaseCookieOptions(req));
           res.status(403).json({
             verified: false,
@@ -1248,7 +1263,7 @@ app.post('/api/roblox/verify-bio', async (req, res) => {
         }
         if (sigResult.altAlert) {
           console.info(
-            `[Alt Alert] @${profile.robloxUsername} matched removed user @${sigResult.matchedRemoved?.username} (${sigResult.altAlert.matchType})`
+            `[Alt Alert] @${linkedProfile.robloxUsername} matched removed user @${sigResult.matchedRemoved?.username} (${sigResult.altAlert.matchType})`
           );
         }
 
@@ -1299,6 +1314,27 @@ app.post('/api/roblox/verify-bio', async (req, res) => {
           ...getBaseCookieOptions(req),
           maxAge: 14 * 24 * 60 * 60 * 1000,
         });
+
+        const canonicalUid = profile.canonicalUid || `roblox_${userId}`;
+        const sigResult = trackUserAuthSignature(req, res, {
+          uid: canonicalUid,
+          robloxId: userId,
+          username: profile.robloxUsername,
+          avatarUrl: profile.avatarUrl,
+        });
+        if (!isRobloxOwner && isUidRemovedServer(canonicalUid, userId)) {
+          res.clearCookie(ROBLOX_SESSION_COOKIE_NAME, getBaseCookieOptions(req));
+          res.status(403).json({
+            verified: false,
+            error: 'This account has been removed from 99flip by the Owner.',
+          });
+          return;
+        }
+        if (sigResult.altAlert) {
+          console.info(
+            `[Alt Alert] @${profile.robloxUsername} matched removed user @${sigResult.matchedRemoved?.username} (${sigResult.altAlert.matchType})`
+          );
+        }
 
         res.json({
           verified: true,
@@ -2773,6 +2809,126 @@ function getActiveCatalogForBot(): Ps99RapPet[] {
   return fallback;
 }
 
+async function sendAutoBotDiscordAlert(payload: {
+  content: string;
+  embeds: Array<Record<string, unknown>>;
+  files?: DiscordEmbedAttachmentFile[];
+}): Promise<{ sent: boolean; via?: 'webhook' | 'channel'; error?: string }> {
+  const webhookUrl = getEffectiveAutoBotWebhookUrlServer();
+  const files = Array.isArray(payload.files) ? payload.files : [];
+
+  const postToDiscordUrl = async (url: string, headers: Record<string, string>) => {
+    if (files.length > 0) {
+      const form = new FormData();
+      form.append(
+        'payload_json',
+        JSON.stringify({
+          content: payload.content,
+          embeds: payload.embeds,
+        })
+      );
+      files.forEach((file, idx) => {
+        const bytes = new Uint8Array(file.data);
+        form.append(
+          `files[${idx}]`,
+          new Blob([bytes], { type: file.mimeType || 'image/jpeg' }),
+          file.name
+        );
+      });
+      return fetch(url, { method: 'POST', headers, body: form });
+    }
+    return fetch(url, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        content: payload.content,
+        embeds: payload.embeds,
+      }),
+    });
+  };
+
+  if (webhookUrl && isValidDiscordWebhookUrl(webhookUrl)) {
+    try {
+      const res = await postToDiscordUrl(webhookUrl, {});
+      if (res.ok || res.status === 204) {
+        return { sent: true, via: 'webhook' };
+      }
+      const errText = await res.text().catch(() => '');
+      return {
+        sent: false,
+        error: `Discord webhook returned HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ''}`,
+      };
+    } catch (err) {
+      return { sent: false, error: err instanceof Error ? err.message : 'Webhook request failed.' };
+    }
+  }
+
+  const botConfig = getAutoBotConfigServer();
+  const channelId =
+    botConfig.depositChannelId || getBotSettings().announcementChannelId || '';
+  const botToken = (process.env['DISCORD_BOT_TOKEN'] || '').trim();
+  if (channelId && /^\d{15,22}$/.test(channelId) && botToken) {
+    try {
+      const res = await postToDiscordUrl(
+        `https://discord.com/api/v10/channels/${channelId}/messages`,
+        { Authorization: `Bot ${botToken}` }
+      );
+      if (res.ok) {
+        return { sent: true, via: 'channel' };
+      }
+      const errText = await res.text().catch(() => '');
+      return {
+        sent: false,
+        error: `Discord channel returned HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ''}`,
+      };
+    } catch (err) {
+      return { sent: false, error: err instanceof Error ? err.message : 'Discord channel request failed.' };
+    }
+  }
+
+  return {
+    sent: false,
+    error: 'Set a Discord Deposit Webhook URL (or Deposit Log Channel ID + Bot Token) first.',
+  };
+}
+
+function maybeAnnounceAutoBotPresence(
+  transition: 'online' | 'offline' | null,
+  publicSiteUrl?: string
+) {
+  if (!transition) return;
+  const holder = getSiteConfigServer().holderRobloxUsername || OWNER_ROBLOX_USERNAME;
+  const payload = buildAutoBotStatusEmbedPayload(transition, holder, publicSiteUrl);
+  void sendAutoBotDiscordAlert(payload).catch((err) =>
+    console.warn('[AutoBot] Failed to send online/offline Discord alert:', err)
+  );
+}
+
+// Lightweight background watchdog: switches to Manual Mode alert automatically if PC shuts off
+const globalAutoBotWatchdog = globalThis as { __ps99AutoBotWatchdogStarted?: boolean };
+if (!globalAutoBotWatchdog.__ps99AutoBotWatchdogStarted) {
+  globalAutoBotWatchdog.__ps99AutoBotWatchdogStarted = true;
+  const watchdog = setInterval(() => {
+    const transition = consumeAutoBotPresenceTransitionServer();
+    if (transition === 'offline') {
+      maybeAnnounceAutoBotPresence('offline', (process.env['APP_URL'] || '').trim() || undefined);
+    }
+  }, 15_000);
+  if (typeof watchdog.unref === 'function') watchdog.unref();
+}
+
+// Public safe status endpoint for DepositModal (Auto vs Manual fallback) — NO secrets exposed!
+app.get('/api/bot/public-status', (_req, res) => {
+  const config = getAutoBotConfigServer();
+  res.json({
+    ok: true,
+    isOnline: config.isOnline,
+    mode: config.effectiveMode,
+    holderRobloxUsername: config.holderRobloxUsername,
+    lastSeenAtMs: config.lastSeenAtMs,
+  });
+});
+
 app.get('/api/bot/owner-config', async (req, res) => {
   const caller = await resolveStaffCaller(req, 'canManageTrades');
   if (!caller || (!caller.allowed && !caller.isOwner)) {
@@ -2801,6 +2957,20 @@ app.post('/api/bot/owner-config', async (req, res) => {
     res.status(403).json({ error: 'Only the Owner can update Auto-Bot settings.' });
     return;
   }
+  let validatedWebhook: string | undefined;
+  if (typeof req.body?.depositWebhookUrl === 'string') {
+    const trimmed = req.body.depositWebhookUrl.trim();
+    if (trimmed === '') {
+      validatedWebhook = '';
+    } else if (!isValidDiscordWebhookUrl(trimmed)) {
+      res.status(400).json({
+        error: 'Enter a valid Discord webhook URL (https://discord.com/api/webhooks/...).',
+      });
+      return;
+    } else {
+      validatedWebhook = trimmed;
+    }
+  }
   const config = updateAutoBotConfigServer({
     enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
     autoApproveDeposits:
@@ -2811,8 +2981,60 @@ app.post('/api/bot/owner-config', async (req, res) => {
         : undefined,
     maxAutoWithdrawGems:
       req.body?.maxAutoWithdrawGems !== undefined ? Number(req.body.maxAutoWithdrawGems) : undefined,
+    depositWebhookUrl: validatedWebhook,
+    depositChannelId:
+      typeof req.body?.depositChannelId === 'string' ? req.body.depositChannelId : undefined,
   });
   res.json({ ok: true, config });
+});
+
+app.post('/api/bot/test-embed', async (req, res) => {
+  const caller = await resolveStaffCaller(req, 'canManageTrades');
+  if (!caller || !caller.isOwner) {
+    res.status(403).json({ error: 'Only the Owner can send a test Discord deposit embed.' });
+    return;
+  }
+  const holderRobloxUsername = getSiteConfigServer().holderRobloxUsername || OWNER_ROBLOX_USERNAME;
+  const catalog = getActiveCatalogForBot();
+  const rawSample =
+    catalog.find((p) => p.rarity === 'Titanic' && p.imageUrl) ||
+    catalog.find((p) => p.rarity === 'Huge' && p.imageUrl);
+  const sampleTitanic = rawSample
+    ? {
+        id: rawSample.id,
+        name: rawSample.name,
+        rarity: rawSample.rarity,
+        value: rawSample.value,
+        imageUrl: rawSample.imageUrl,
+        accentColor: rawSample.rarity === 'Titanic' ? '#38bdf8' : '#f59e0b',
+      }
+    : {
+        id: 'titanic-cat',
+        name: 'Titanic Cat',
+        rarity: 'Titanic' as const,
+        value: 15_000_000_000,
+        imageUrl: '/api/ps99/image/15281989079',
+        accentColor: '#38bdf8',
+      };
+  const payload = buildAutoDepositEmbedPayload(
+    {
+      robloxUsername: caller.username || holderRobloxUsername,
+      pets: [sampleTitanic],
+      gemAmount: 250_000_000,
+      newBalanceGems: 1_250_000_000,
+      source: 'mailbox',
+      tradeId: `test_${Date.now().toString(36)}`,
+      holderRobloxUsername,
+      isTest: true,
+    },
+    resolveRequestOrigin(req)
+  );
+  const delivery = await sendAutoBotDiscordAlert(payload);
+  if (!delivery.sent) {
+    res.status(400).json({ ok: false, error: delivery.error || 'Could not deliver test embed.' });
+    return;
+  }
+  res.json({ ok: true, via: delivery.via, petName: sampleTitanic.name });
 });
 
 app.post('/api/bot/rotate-secret', async (req, res) => {
@@ -2864,6 +3086,10 @@ app.post('/api/bot/heartbeat', (req, res) => {
     return;
   }
   const config = recordAutoBotHeartbeatServer();
+  maybeAnnounceAutoBotPresence(
+    consumeAutoBotPresenceTransitionServer(),
+    resolveRequestOrigin(req)
+  );
   const pending = listPendingBotWithdrawalsServer();
   res.json({
     ok: true,
@@ -2871,6 +3097,20 @@ app.post('/api/bot/heartbeat', (req, res) => {
     pendingWithdrawalsCount: pending.withdrawals.length,
     holderRobloxUsername: getSiteConfigServer().holderRobloxUsername || OWNER_ROBLOX_USERNAME,
   });
+});
+
+app.post('/api/bot/offline', (req, res) => {
+  const candidate = extractBotSecretFromRequest(req);
+  if (!verifyAutoBotSecretServer(candidate)) {
+    res.status(401).json({ error: 'Invalid Auto-Bot secret.' });
+    return;
+  }
+  const config = setAutoBotOfflineServer();
+  maybeAnnounceAutoBotPresence(
+    consumeAutoBotPresenceTransitionServer(),
+    resolveRequestOrigin(req)
+  );
+  res.json({ ok: true, config, mode: 'manual' });
 });
 
 app.post('/api/bot/auto-deposit', async (req, res) => {
@@ -2881,6 +3121,10 @@ app.post('/api/bot/auto-deposit', async (req, res) => {
   }
 
   recordAutoBotHeartbeatServer();
+  maybeAnnounceAutoBotPresence(
+    consumeAutoBotPresenceTransitionServer(),
+    resolveRequestOrigin(req)
+  );
   const holderUsername = getSiteConfigServer().holderRobloxUsername || OWNER_ROBLOX_USERNAME;
   const result = processAutoDepositFromBotServer({
     externalId: String(req.body?.externalId || ''),
@@ -2895,6 +3139,26 @@ app.post('/api/bot/auto-deposit', async (req, res) => {
   if (!result.ok) {
     res.status(result.status).json({ ok: false, error: result.error });
     return;
+  }
+
+  if (!result.idempotentReplay) {
+    // Rich Discord Embed alert WITH real PS99 pet artwork (Titanic / Huge / Gargantuan / Gems)
+    const embedPayload = buildAutoDepositEmbedPayload(
+      {
+        robloxUsername: result.user.robloxUsername || result.trade.robloxUsername,
+        robloxAvatarUrl: result.user.avatarUrl,
+        pets: result.trade.items,
+        gemAmount: result.creditedGems,
+        newBalanceGems: result.user.gems,
+        source: req.body?.source === 'trade' ? 'trade' : 'mailbox',
+        tradeId: result.trade.id,
+        holderRobloxUsername: holderUsername,
+      },
+      resolveRequestOrigin(req)
+    );
+    void sendAutoBotDiscordAlert(embedPayload).catch((err) =>
+      console.error('Auto-deposit rich Discord embed failed:', err)
+    );
   }
 
   if (!result.idempotentReplay && result.trade.ticketChannelId && result.trade.ticketMessageId) {
@@ -4008,7 +4272,11 @@ app.post('/api/arena/jackpot/:id/finalize', async (req, res) => {
 });
 
 app.get('/api/arena/upgrader/pool', (_req, res) => {
-  res.json({ ok: true, pool: getUpgraderPoolServer() });
+  res.json({
+    ok: true,
+    pool: getUpgraderPoolServer(),
+    settings: getUpgraderSettingsServer(),
+  });
 });
 
 app.get('/api/arena/upgrader/recent', (_req, res) => {
@@ -4016,6 +4284,7 @@ app.get('/api/arena/upgrader/recent', (_req, res) => {
     ok: true,
     rolls: listRecentUpgraderRollsServer(25),
     pool: getUpgraderPoolServer(),
+    settings: getUpgraderSettingsServer(),
   });
 });
 
@@ -4038,12 +4307,44 @@ app.post('/api/arena/upgrader/roll', async (req, res) => {
       ok: true,
       result,
       pool: getUpgraderPoolServer(),
+      settings: getUpgraderSettingsServer(),
       recent: listRecentUpgraderRollsServer(25),
       user: findStoredUserByUid(caller.uid),
     });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to execute upgrade.' });
   }
+});
+
+// Owner-only transparent Upgrader Difficulty & House Edge settings
+app.post('/api/owner/upgrader/settings', async (req, res) => {
+  const caller = await resolveStaffCaller(req, 'canAccessOwnerPanel');
+  if (!caller || !caller.allowed || !caller.isOwner) {
+    res.status(403).json({ error: 'Only the Owner can change Upgrader difficulty settings.' });
+    return;
+  }
+  const patch: {
+    houseEdgePct?: number;
+    titanicHouseEdgePct?: number | null;
+    gargantuanHouseEdgePct?: number | null;
+  } = {};
+  if (req.body?.houseEdgePct !== undefined) {
+    patch.houseEdgePct = Number(req.body.houseEdgePct);
+  }
+  if (req.body?.titanicHouseEdgePct !== undefined) {
+    patch.titanicHouseEdgePct =
+      req.body.titanicHouseEdgePct === null || req.body.titanicHouseEdgePct === ''
+        ? null
+        : Number(req.body.titanicHouseEdgePct);
+  }
+  if (req.body?.gargantuanHouseEdgePct !== undefined) {
+    patch.gargantuanHouseEdgePct =
+      req.body.gargantuanHouseEdgePct === null || req.body.gargantuanHouseEdgePct === ''
+        ? null
+        : Number(req.body.gargantuanHouseEdgePct);
+  }
+  const settings = updateUpgraderSettingsServer(patch, caller.username);
+  res.json({ ok: true, settings });
 });
 
 // Owner-only Upgrader Stock Management (empty by default; Huge / Titanic / Gargantuan pets only)

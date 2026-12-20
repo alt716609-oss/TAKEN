@@ -5,11 +5,22 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
+  Sliders,
   Trash2,
   TrendingUp,
 } from 'lucide-react';
-import type { PetItem, UpgraderPoolState } from '../../types';
+import type { PetItem, UpgraderPoolState, UpgraderSettings } from '../../types';
 import { formatGems } from '../../data/mockData';
+import {
+  UPGRADER_DIFFICULTY_PRESETS,
+  UPGRADER_HOUSE_EDGE_PCT,
+  UPGRADER_MAX_HOUSE_EDGE_PCT,
+  UPGRADER_MIN_HOUSE_EDGE_PCT,
+  computeUpgraderRtp,
+  inferUpgraderModeFromEdge,
+  type UpgraderPresetKey,
+} from '../../lib/upgraderMath';
 import {
   classifyUpgraderPetTier,
   filterAllowedUpgraderPets,
@@ -38,6 +49,9 @@ const TIER_FILTERS: Array<'All' | UpgraderAllowedRarity> = [
   'Huge',
 ];
 
+const PRESET_ORDER: UpgraderPresetKey[] = ['normal', 'hard', 'very_hard', 'extreme'];
+const OVERRIDE_EDGE_OPTIONS: Array<number | null> = [null, 30, 40, 50, 60];
+
 export function OwnerUpgraderStockTab({
   liveRapPets,
   resolveHeaders,
@@ -47,6 +61,16 @@ export function OwnerUpgraderStockTab({
     pets: [],
     updatedAtMs: 0,
   });
+  const [settings, setSettings] = useState<UpgraderSettings>({
+    mode: 'normal',
+    houseEdgePct: UPGRADER_HOUSE_EDGE_PCT,
+    titanicHouseEdgePct: null,
+    gargantuanHouseEdgePct: null,
+    updatedAtMs: 0,
+  });
+  const [draftEdge, setDraftEdge] = useState<number>(UPGRADER_HOUSE_EDGE_PCT);
+  const [draftTitanicEdge, setDraftTitanicEdge] = useState<number | null>(null);
+  const [draftGargEdge, setDraftGargEdge] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -55,6 +79,32 @@ export function OwnerUpgraderStockTab({
   const [catalogSearch, setCatalogSearch] = useState('');
   const [tierFilter, setTierFilter] = useState<'All' | UpgraderAllowedRarity>('All');
   const [quantity, setQuantity] = useState<number>(1);
+
+  const applyServerSettings = useCallback((raw: Partial<UpgraderSettings>) => {
+    const nextEdge = Number.isFinite(Number(raw.houseEdgePct))
+      ? Math.round(Number(raw.houseEdgePct))
+      : UPGRADER_HOUSE_EDGE_PCT;
+    const nextTit =
+      raw.titanicHouseEdgePct != null && Number.isFinite(Number(raw.titanicHouseEdgePct))
+        ? Math.round(Number(raw.titanicHouseEdgePct))
+        : null;
+    const nextGarg =
+      raw.gargantuanHouseEdgePct != null && Number.isFinite(Number(raw.gargantuanHouseEdgePct))
+        ? Math.round(Number(raw.gargantuanHouseEdgePct))
+        : null;
+    const normalized: UpgraderSettings = {
+      mode: inferUpgraderModeFromEdge(nextEdge),
+      houseEdgePct: nextEdge,
+      titanicHouseEdgePct: nextTit,
+      gargantuanHouseEdgePct: nextGarg,
+      updatedAtMs: Number(raw.updatedAtMs) || 0,
+      updatedBy: typeof raw.updatedBy === 'string' ? raw.updatedBy : undefined,
+    };
+    setSettings(normalized);
+    setDraftEdge(nextEdge);
+    setDraftTitanicEdge(nextTit);
+    setDraftGargEdge(nextGarg);
+  }, []);
 
   const loadPool = useCallback(async () => {
     setLoading(true);
@@ -68,14 +118,69 @@ export function OwnerUpgraderStockTab({
           updatedAtMs: Number(data.pool.updatedAtMs) || 0,
         });
       }
+      if (res.ok && data?.settings && typeof data.settings === 'object') {
+        applyServerSettings(data.settings);
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyServerSettings]);
 
   useEffect(() => {
     void loadPool();
   }, [loadPool]);
+
+  const settingsDirty =
+    draftEdge !== settings.houseEdgePct ||
+    draftTitanicEdge !== settings.titanicHouseEdgePct ||
+    draftGargEdge !== settings.gargantuanHouseEdgePct;
+
+  const saveDifficultySettings = async (override?: {
+    houseEdgePct?: number;
+    titanicHouseEdgePct?: number | null;
+    gargantuanHouseEdgePct?: number | null;
+  }) => {
+    if (busy) return;
+    setBusy(true);
+    setFeedback(null);
+    const payload = {
+      houseEdgePct: override?.houseEdgePct ?? draftEdge,
+      titanicHouseEdgePct:
+        override?.titanicHouseEdgePct !== undefined
+          ? override.titanicHouseEdgePct
+          : draftTitanicEdge,
+      gargantuanHouseEdgePct:
+        override?.gargantuanHouseEdgePct !== undefined
+          ? override.gargantuanHouseEdgePct
+          : draftGargEdge,
+    };
+    try {
+      const headers = await resolveHeaders();
+      const res = await fetch('/api/owner/upgrader/settings', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.settings) {
+        setFeedback({
+          ok: false,
+          text: data?.error || 'Could not save Upgrader difficulty settings.',
+        });
+        return;
+      }
+      applyServerSettings(data.settings);
+      playSuccessChime();
+      const rtpPct = Math.round(computeUpgraderRtp(data.settings.houseEdgePct) * 100);
+      setFeedback({
+        ok: true,
+        text: `Upgrader difficulty saved: ${data.settings.houseEdgePct}% house edge (${rtpPct}% RTP). All live odds updated transparently.`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   // Strictly Huge, Titanic, and Gargantuan only — nothing smaller!
   const eligibleCatalog = useMemo(
@@ -323,6 +428,209 @@ export function OwnerUpgraderStockTab({
             {feedback.text}
           </div>
         )}
+      </div>
+
+      {/* Difficulty & House Edge Controls */}
+      <div className="vault-card rounded-2xl p-5 space-y-4 border-amber-500/25">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-center shrink-0">
+              <Sliders className="w-4 h-4 text-amber-300" />
+            </div>
+            <div>
+              <h3 className="font-display text-sm font-extrabold text-white">
+                Difficulty &amp; House Edge
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Adjust how hard Upgrader is to win, or set tougher odds specifically for{' '}
+                <strong className="text-sky-300">Titanic</strong> and{' '}
+                <strong className="text-amber-300">Gargantuan</strong> pets. Changes apply live and
+                remain 100% transparent &amp; SHA-256 provably fair.
+              </p>
+            </div>
+          </div>
+          <div className="text-right font-mono-num shrink-0">
+            <p className="text-[10px] uppercase font-bold text-slate-400">Live Edge</p>
+            <p className="text-sm font-extrabold text-amber-300">
+              {settings.houseEdgePct}% Edge · {100 - settings.houseEdgePct}% RTP
+            </p>
+          </div>
+        </div>
+
+        {/* Preset Buttons */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+          {PRESET_ORDER.map((key) => {
+            const preset = UPGRADER_DIFFICULTY_PRESETS[key];
+            const active = draftEdge === preset.houseEdgePct;
+            const win2x = ((100 - preset.houseEdgePct) / 2).toFixed(1);
+            return (
+              <button
+                key={key}
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  playClick();
+                  setDraftEdge(preset.houseEdgePct);
+                }}
+                className={`rounded-xl p-3 border text-left transition-all cursor-pointer disabled:opacity-50 ${
+                  active
+                    ? 'bg-amber-500/15 border-amber-400 text-white shadow-[0_0_20px_-10px_rgba(251,191,36,0.7)]'
+                    : 'bg-[#080c14] border-white/[0.08] text-slate-300 hover:border-amber-400/40'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold">{preset.label}</span>
+                  <span className="text-[10px] font-mono-num font-bold text-amber-300">
+                    {preset.houseEdgePct}% edge
+                  </span>
+                </div>
+                <p className="text-[10px] font-mono-num text-slate-400 mt-1">
+                  {100 - preset.houseEdgePct}% RTP · 2x = <strong className="text-emerald-300">{win2x}%</strong>
+                </p>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Custom House Edge Slider + Live Win Chance Preview */}
+        <div className="rounded-xl bg-[#080c14] border border-white/[0.07] p-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="upgrader-edge-slider"
+              className="text-xs font-bold text-slate-200"
+            >
+              Base House Edge: <span className="font-mono-num text-amber-300">{draftEdge}%</span>{' '}
+              <span className="text-slate-500 font-mono-num">({100 - draftEdge}% RTP)</span>
+            </label>
+            <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono-num text-slate-400">
+              {[2, 3, 5, 10].map((m) => (
+                <span key={m}>
+                  {m}x:{' '}
+                  <strong className="text-emerald-300">
+                    {((100 - draftEdge) / m).toFixed(2)}%
+                  </strong>
+                </span>
+              ))}
+            </div>
+          </div>
+          <input
+            id="upgrader-edge-slider"
+            type="range"
+            min={UPGRADER_MIN_HOUSE_EDGE_PCT}
+            max={UPGRADER_MAX_HOUSE_EDGE_PCT}
+            step={1}
+            value={draftEdge}
+            onChange={(e) => setDraftEdge(Number(e.target.value))}
+            className="w-full accent-amber-400 cursor-pointer"
+          />
+          <div className="flex items-center justify-between text-[10px] font-mono-num text-slate-500">
+            <span>Easier ({UPGRADER_MIN_HOUSE_EDGE_PCT}% edge / {100 - UPGRADER_MIN_HOUSE_EDGE_PCT}% RTP)</span>
+            <span>Harder ({UPGRADER_MAX_HOUSE_EDGE_PCT}% edge / {100 - UPGRADER_MAX_HOUSE_EDGE_PCT}% RTP)</span>
+          </div>
+        </div>
+
+        {/* High-Tier Override Controls (Titanic & Gargantuan) */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="rounded-xl bg-[#080c14] border border-white/[0.07] p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-sky-300">Titanic Pets Override</span>
+              <span className="text-[10px] font-mono-num text-slate-400">
+                {draftTitanicEdge === null
+                  ? `Uses base (${draftEdge}%)`
+                  : `${draftTitanicEdge}% edge (2x = ${((100 - draftTitanicEdge) / 2).toFixed(1)}%)`}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {OVERRIDE_EDGE_OPTIONS.map((opt) => {
+                const active = draftTitanicEdge === opt;
+                return (
+                  <button
+                    key={opt === null ? 'tit-base' : `tit-${opt}`}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      playClick();
+                      setDraftTitanicEdge(opt);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-mono-num font-bold border cursor-pointer ${
+                      active
+                        ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                        : 'bg-[#0c1220] border-white/[0.08] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {opt === null ? 'Base' : `${opt}%`}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#080c14] border border-white/[0.07] p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-amber-300">Gargantuan Pets Override</span>
+              <span className="text-[10px] font-mono-num text-slate-400">
+                {draftGargEdge === null
+                  ? `Uses base (${draftEdge}%)`
+                  : `${draftGargEdge}% edge (2x = ${((100 - draftGargEdge) / 2).toFixed(1)}%)`}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {OVERRIDE_EDGE_OPTIONS.map((opt) => {
+                const active = draftGargEdge === opt;
+                return (
+                  <button
+                    key={opt === null ? 'garg-base' : `garg-${opt}`}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      playClick();
+                      setDraftGargEdge(opt);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-mono-num font-bold border cursor-pointer ${
+                      active
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                        : 'bg-[#0c1220] border-white/[0.08] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {opt === null ? 'Base' : `${opt}%`}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <p className="inline-flex items-center gap-1.5 text-[11px] text-emerald-300/90">
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            Players always see the exact live edge &amp; win chance before spinning — zero hidden rigging.
+          </p>
+          <div className="flex items-center gap-2">
+            {settingsDirty && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  playClick();
+                  setDraftEdge(settings.houseEdgePct);
+                  setDraftTitanicEdge(settings.titanicHouseEdgePct);
+                  setDraftGargEdge(settings.gargantuanHouseEdgePct);
+                }}
+                className="btn-surface px-3 py-2 rounded-xl text-xs font-bold text-slate-300 cursor-pointer"
+              >
+                Reset
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busy || !settingsDirty}
+              onClick={() => void saveDifficultySettings()}
+              className="btn-emerald text-slate-950 px-4 py-2 rounded-xl text-xs font-extrabold cursor-pointer disabled:opacity-45"
+            >
+              Save Difficulty
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Gem Restock Controls */}

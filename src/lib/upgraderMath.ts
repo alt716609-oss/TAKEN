@@ -1,18 +1,58 @@
 /**
  * Pure provably fair Upgrader odds and roll math.
- * Configured with an 88% RTP (12% house edge) so upgrades are genuinely challenging
- * and profitable for the platform while staying 100% transparent to players.
+ * Defaults to 88% RTP (12% house edge) and supports transparent, server-enforced
+ * house edge settings (5%..60%) plus optional Titanic / Gargantuan overrides.
+ * Every roll remains 100% honest SHA-256 provably fair with the exact shown odds.
  */
 
 export type UpgraderDirection = 'under' | 'over';
+export type UpgraderPresetKey = 'normal' | 'hard' | 'very_hard' | 'extreme';
 
-export const UPGRADER_RTP = 0.88; // 88% RTP = 12% house edge
+export const UPGRADER_RTP = 0.88; // Default 88% RTP = 12% house edge
 export const UPGRADER_HOUSE_EDGE_PCT = 12;
+export const UPGRADER_MIN_HOUSE_EDGE_PCT = 5; // max 95% RTP
+export const UPGRADER_MAX_HOUSE_EDGE_PCT = 60; // min 40% RTP
 export const UPGRADER_MIN_CHANCE = 1.0; // 1.00%
 export const UPGRADER_MAX_CHANCE = 75.0; // 75.00%
 export const UPGRADER_MIN_MULTIPLIER = Number(((UPGRADER_RTP * 100) / UPGRADER_MAX_CHANCE).toFixed(2)); // 1.17x
 export const UPGRADER_MAX_MULTIPLIER = Number(((UPGRADER_RTP * 100) / UPGRADER_MIN_CHANCE).toFixed(2)); // 88.00x
 export const UPGRADER_MAX_TARGET_PETS = 10;
+
+export const UPGRADER_DIFFICULTY_PRESETS: Record<
+  UpgraderPresetKey,
+  { mode: UpgraderPresetKey; label: string; houseEdgePct: number; description: string }
+> = {
+  normal: {
+    mode: 'normal',
+    label: 'Normal',
+    houseEdgePct: 12,
+    description: 'Standard 88% RTP balance for everyday upgrades.',
+  },
+  hard: {
+    mode: 'hard',
+    label: 'Hard',
+    houseEdgePct: 25,
+    description: 'Tougher 75% RTP odds for stronger house protection.',
+  },
+  very_hard: {
+    mode: 'very_hard',
+    label: 'Very Hard',
+    houseEdgePct: 35,
+    description: 'Challenging 65% RTP — noticeably harder to double up.',
+  },
+  extreme: {
+    mode: 'extreme',
+    label: 'Extreme',
+    houseEdgePct: 50,
+    description: 'Maximum 50% RTP preset for ultra-rare prizes.',
+  },
+};
+
+export interface UpgraderEdgeSettingsLike {
+  houseEdgePct: number;
+  titanicHouseEdgePct?: number | null;
+  gargantuanHouseEdgePct?: number | null;
+}
 
 export interface UpgraderOdds {
   valid: boolean;
@@ -33,13 +73,97 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+export function clampUpgraderHouseEdgePct(
+  raw: unknown,
+  fallback: number = UPGRADER_HOUSE_EDGE_PCT
+): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) {
+    return Math.min(
+      UPGRADER_MAX_HOUSE_EDGE_PCT,
+      Math.max(UPGRADER_MIN_HOUSE_EDGE_PCT, Math.round(fallback))
+    );
+  }
+  return Math.min(
+    UPGRADER_MAX_HOUSE_EDGE_PCT,
+    Math.max(UPGRADER_MIN_HOUSE_EDGE_PCT, Math.round(num))
+  );
+}
+
+export function inferUpgraderModeFromEdge(
+  houseEdgePct: number
+): UpgraderPresetKey | 'custom' {
+  const edge = clampUpgraderHouseEdgePct(houseEdgePct);
+  if (edge === UPGRADER_DIFFICULTY_PRESETS.normal.houseEdgePct) return 'normal';
+  if (edge === UPGRADER_DIFFICULTY_PRESETS.hard.houseEdgePct) return 'hard';
+  if (edge === UPGRADER_DIFFICULTY_PRESETS.very_hard.houseEdgePct) return 'very_hard';
+  if (edge === UPGRADER_DIFFICULTY_PRESETS.extreme.houseEdgePct) return 'extreme';
+  return 'custom';
+}
+
+export function resolveEffectiveUpgraderEdge(
+  settings: UpgraderEdgeSettingsLike | null | undefined,
+  targetPets: ReadonlyArray<{ name?: string; rarity?: string }> = []
+): { houseEdgePct: number; appliedTier: 'base' | 'titanic' | 'gargantuan' } {
+  const baseEdge = clampUpgraderHouseEdgePct(
+    settings?.houseEdgePct,
+    UPGRADER_HOUSE_EDGE_PCT
+  );
+  const titanicOverride =
+    settings?.titanicHouseEdgePct != null && Number.isFinite(Number(settings.titanicHouseEdgePct))
+      ? clampUpgraderHouseEdgePct(settings.titanicHouseEdgePct, baseEdge)
+      : null;
+  const gargantuanOverride =
+    settings?.gargantuanHouseEdgePct != null &&
+    Number.isFinite(Number(settings.gargantuanHouseEdgePct))
+      ? clampUpgraderHouseEdgePct(settings.gargantuanHouseEdgePct, baseEdge)
+      : null;
+
+  let effective = baseEdge;
+  let appliedTier: 'base' | 'titanic' | 'gargantuan' = 'base';
+
+  for (const pet of targetPets) {
+    const label = `${pet?.name || ''} ${pet?.rarity || ''}`.toLowerCase();
+    const isGarg = /\bgargantuan\b/.test(label);
+    const isTit = !isGarg && /\btitanic\b/.test(label);
+    if (isGarg && gargantuanOverride !== null && gargantuanOverride > effective) {
+      effective = gargantuanOverride;
+      appliedTier = 'gargantuan';
+    } else if (isTit && titanicOverride !== null && titanicOverride > effective) {
+      effective = titanicOverride;
+      appliedTier = 'titanic';
+    }
+  }
+
+  return { houseEdgePct: effective, appliedTier };
+}
+
+export function computeUpgraderRtp(houseEdgePct: number = UPGRADER_HOUSE_EDGE_PCT): number {
+  const clamped = clampUpgraderHouseEdgePct(houseEdgePct);
+  return (100 - clamped) / 100;
+}
+
+export function computeUpgraderMultiplierBounds(
+  houseEdgePct: number = UPGRADER_HOUSE_EDGE_PCT
+): { minMultiplier: number; maxMultiplier: number } {
+  const rtp = computeUpgraderRtp(houseEdgePct);
+  return {
+    minMultiplier: Number(((rtp * 100) / UPGRADER_MAX_CHANCE).toFixed(2)),
+    maxMultiplier: Number(((rtp * 100) / UPGRADER_MIN_CHANCE).toFixed(2)),
+  };
+}
+
 export function computeUpgraderOdds(
   stakeValueRaw: number,
   targetValueRaw: number,
-  direction: UpgraderDirection = 'under'
+  direction: UpgraderDirection = 'under',
+  houseEdgePctRaw: number = UPGRADER_HOUSE_EDGE_PCT
 ): UpgraderOdds {
   const stakeValue = Math.max(0, Math.round(Number(stakeValueRaw) || 0));
   const targetValue = Math.max(0, Math.round(Number(targetValueRaw) || 0));
+  const houseEdgePct = clampUpgraderHouseEdgePct(houseEdgePctRaw);
+  const rtp = computeUpgraderRtp(houseEdgePct);
+  const { minMultiplier, maxMultiplier } = computeUpgraderMultiplierBounds(houseEdgePct);
 
   const baseInvalid = (reason: string): UpgraderOdds => ({
     valid: false,
@@ -48,7 +172,7 @@ export function computeUpgraderOdds(
     targetValue,
     multiplier: 0,
     winChance: 0,
-    houseEdgePct: UPGRADER_HOUSE_EDGE_PCT,
+    houseEdgePct,
     direction,
     winThreshold: direction === 'under' ? 0 : 100,
     minWinningRoll: 0,
@@ -63,18 +187,18 @@ export function computeUpgraderOdds(
   }
 
   const rawMultiplier = targetValue / stakeValue;
-  const rawChance = (UPGRADER_RTP * 100) / rawMultiplier;
+  const rawChance = (rtp * 100) / rawMultiplier;
   const winChance = round2(rawChance);
   const multiplier = round2(rawMultiplier);
 
   if (winChance > UPGRADER_MAX_CHANCE) {
     return baseInvalid(
-      `Max win chance is ${UPGRADER_MAX_CHANCE.toFixed(0)}% (at least ${UPGRADER_MIN_MULTIPLIER.toFixed(2)}x).`
+      `Max win chance is ${UPGRADER_MAX_CHANCE.toFixed(0)}% (at least ${Math.max(1.01, minMultiplier).toFixed(2)}x).`
     );
   }
   if (winChance < UPGRADER_MIN_CHANCE) {
     return baseInvalid(
-      `Min win chance is ${UPGRADER_MIN_CHANCE.toFixed(0)}% (max ${UPGRADER_MAX_MULTIPLIER.toFixed(0)}x).`
+      `Min win chance is ${UPGRADER_MIN_CHANCE.toFixed(0)}% (max ${maxMultiplier.toFixed(0)}x).`
     );
   }
 
@@ -95,7 +219,7 @@ export function computeUpgraderOdds(
     targetValue,
     multiplier,
     winChance,
-    houseEdgePct: UPGRADER_HOUSE_EDGE_PCT,
+    houseEdgePct,
     direction,
     winThreshold,
     minWinningRoll,
@@ -106,24 +230,29 @@ export function computeUpgraderOdds(
 
 export function computeTargetFromMultiplier(
   stakeValueRaw: number,
-  multiplierRaw: number
+  multiplierRaw: number,
+  houseEdgePctRaw: number = UPGRADER_HOUSE_EDGE_PCT
 ): number {
   const stake = Math.max(0, Math.round(Number(stakeValueRaw) || 0));
   const mult = Number(multiplierRaw) || 0;
   if (stake <= 0 || mult <= 1) return 0;
-  const clampedMult = Math.min(UPGRADER_MAX_MULTIPLIER, Math.max(UPGRADER_MIN_MULTIPLIER, mult));
+  const { minMultiplier, maxMultiplier } = computeUpgraderMultiplierBounds(houseEdgePctRaw);
+  const clampedMult = Math.min(maxMultiplier, Math.max(Math.max(1.01, minMultiplier), mult));
   return Math.max(stake + 1, Math.round(stake * clampedMult));
 }
 
 export function computeTargetFromChance(
   stakeValueRaw: number,
-  winChancePctRaw: number
+  winChancePctRaw: number,
+  houseEdgePctRaw: number = UPGRADER_HOUSE_EDGE_PCT
 ): number {
   const stake = Math.max(0, Math.round(Number(stakeValueRaw) || 0));
   const chance = Number(winChancePctRaw) || 0;
   if (stake <= 0 || chance <= 0) return 0;
+  const rtp = computeUpgraderRtp(houseEdgePctRaw);
   const clampedChance = Math.min(UPGRADER_MAX_CHANCE, Math.max(UPGRADER_MIN_CHANCE, chance));
-  const mult = (UPGRADER_RTP * 100) / clampedChance;
+  const mult = (rtp * 100) / clampedChance;
+  if (mult <= 1) return 0;
   return Math.max(stake + 1, Math.round(stake * mult));
 }
 
