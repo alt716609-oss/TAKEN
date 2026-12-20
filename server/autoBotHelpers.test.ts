@@ -252,6 +252,8 @@ describe('server/autoBotHelpers auto-deposit, auto-withdraw, and Luau script bui
     assert.ok(script.includes('tryClickTradeAcceptGui'));
     assert.ok(script.includes('status_code'));
     assert.ok(script.includes('HTML page'));
+    assert.ok(script.includes('boostThreadIdentity'));
+    assert.ok(script.includes('httpQueue'));
     assert.ok(script.indexOf('sendHeartbeat(true)') < script.indexOf('require(Library.Client.Network)'));
     assert.ok(!script.includes('discord.com/api/webhooks'));
   });

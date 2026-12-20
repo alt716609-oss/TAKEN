@@ -76,21 +76,84 @@ local VirtualUser = game:GetService("VirtualUser")
 
 local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 
--- Solara / multi-executor HTTP detection
-local httpRequest = nil
-pcall(function()
-    httpRequest = request
-        or http_request
-        or (http and http.request)
-        or (syn and syn.request)
-        or (fluxus and fluxus.request)
-end)
+-- Solara / multi-executor HTTP detection + thread-identity preservation
+-- NOTE: Calling require() on PS99 ModuleScripts can drop the current thread's identity to 2,
+-- causing Solara's request() to fail with: "The current thread cannot access 'HttpService' (lacking capability RobloxScript)".
+-- To prevent that permanently, we:
+--   1) Collect all HTTP functions at startup BEFORE touching any Roblox module
+--   2) Restore thread identity before HTTP calls when available
+--   3) Execute ALL HTTP requests inside an isolated worker coroutine created before require()
+local function boostThreadIdentity()
+    local setId = nil
+    pcall(function()
+        setId = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
+    end)
+    if type(setId) == "function" then
+        pcall(setId, 8)
+    end
+end
 
-if type(httpRequest) ~= "function" then
+local function readThreadIdentity()
+    local getId = nil
+    pcall(function()
+        getId = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
+    end)
+    if type(getId) == "function" then
+        local ok, id = pcall(getId)
+        if ok then return tostring(id) end
+    end
+    return "?"
+end
+
+local httpBackends = {}
+local function addHttpBackend(label, fn)
+    if type(fn) == "function" then
+        table.insert(httpBackends, { label = label, fn = fn })
+    end
+end
+pcall(function() addHttpBackend("request", request) end)
+pcall(function() addHttpBackend("http_request", http_request) end)
+pcall(function() addHttpBackend("http.request", http and http.request) end)
+pcall(function() addHttpBackend("syn.request", syn and syn.request) end)
+pcall(function() addHttpBackend("fluxus.request", fluxus and fluxus.request) end)
+
+if #httpBackends == 0 then
     error("[99flip AutoBot] Your executor does not expose request / http_request.")
 end
 
+-- Dedicated HTTP request worker spawned BEFORE any game/module require() so its thread keeps executor capability!
+local httpQueue = {}
+local httpQueueCounter = 0
+local httpResults = {}
+
+task.spawn(function()
+    boostThreadIdentity()
+    while _G.__99flipAutoBotRunning do
+        local job = table.remove(httpQueue, 1)
+        if job then
+            boostThreadIdentity()
+            local ok, res = false, "no http backend"
+            for _, backend in ipairs(httpBackends) do
+                ok, res = pcall(function()
+                    return backend.fn(job.payload)
+                end)
+                if ok and type(res) == "table" then
+                    break
+                end
+                local errStr = string.lower(tostring(res))
+                if not string.find(errStr, "capability") and not string.find(errStr, "httpservice") then
+                    break
+                end
+            end
+            httpResults[job.id] = { ok = ok, res = res }
+        else
+            task.wait(0.05)
+        end
+    end
+end)
+
 local lastApiTouch = 0
+local lastCapabilityWarnAt = 0
 
 local function apiCall(method, path, bodyTable)
     local url = CONFIG.API_BASE:gsub("/+$", "") .. path
@@ -100,17 +163,41 @@ local function apiCall(method, path, bodyTable)
         Headers = {
             ["Content-Type"] = "application/json",
             ["x-bot-secret"] = CONFIG.BOT_SECRET,
-            ["User-Agent"] = "99flip-AutoBot/2.0",
+            ["User-Agent"] = "99flip-AutoBot/2.1",
         },
     }
     if bodyTable ~= nil then
         payload.Body = HttpService:JSONEncode(bodyTable)
     end
 
-    local ok, res = pcall(function() return httpRequest(payload) end)
+    httpQueueCounter += 1
+    local jobId = httpQueueCounter
+    table.insert(httpQueue, { id = jobId, payload = payload })
+
+    local deadline = os.clock() + 18
+    local entry = nil
+    while _G.__99flipAutoBotRunning and os.clock() < deadline do
+        entry = httpResults[jobId]
+        if entry then
+            httpResults[jobId] = nil
+            break
+        end
+        task.wait(0.05)
+    end
+
+    local ok = entry and entry.ok or false
+    local res = entry and entry.res or "HTTP worker timed out"
     if not ok or type(res) ~= "table" then
-        warn(string.format("[99flip AutoBot] HTTP failed (%s %s): %s", method, path, tostring(res)))
-        return false, 0, { error = tostring(res) }
+        local errStr = tostring(res)
+        if string.find(string.lower(errStr), "capability") then
+            if os.clock() - lastCapabilityWarnAt > 20 then
+                lastCapabilityWarnAt = os.clock()
+                warn(string.format("[99flip AutoBot] Solara HTTP capability error (id=%s) on %s %s: %s — update Solara or verify executor supports request() in this Roblox build.", readThreadIdentity(), method, path, errStr))
+            end
+        else
+            warn(string.format("[99flip AutoBot] HTTP failed (%s %s): %s", method, path, errStr))
+        end
+        return false, 0, { error = errStr }
     end
 
     local status = tonumber(res.StatusCode or res.Status or res.status_code) or 0
@@ -254,13 +341,14 @@ local function tryLoadOptionalModules()
     if not TradingCmds then pcall(function() TradingCmds = require(Library.Client.TradingCmds) end) end
     if not RAPCmds then pcall(function() RAPCmds = require(Library.Client.RAPCmds) end) end
 end
-tryLoadOptionalModules()
-
-print(string.format(
-    "[99flip AutoBot] Modules -> Network=%s Save=%s Directory=%s TradingCmds=%s RAPCmds=%s",
-    tostring(NetworkMod ~= nil), tostring(SaveMod ~= nil), tostring(DirectoryMod ~= nil),
-    tostring(TradingCmds ~= nil), tostring(RAPCmds ~= nil)
-))
+task.spawn(function()
+    tryLoadOptionalModules()
+    print(string.format(
+        "[99flip AutoBot] Modules -> Network=%s Save=%s Directory=%s TradingCmds=%s RAPCmds=%s (id=%s)",
+        tostring(NetworkMod ~= nil), tostring(SaveMod ~= nil), tostring(DirectoryMod ~= nil),
+        tostring(TradingCmds ~= nil), tostring(RAPCmds ~= nil), readThreadIdentity()
+    ))
+end)
 
 if NetFolder then
     local foundRemotes = {}
