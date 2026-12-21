@@ -888,6 +888,94 @@
   animation: auroraShift 12s ease-in-out infinite;
 }
 
+@keyframes tableShake {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  18% {
+    transform: translate3d(0, 4px, 0) scale(0.996);
+  }
+  38% {
+    transform: translate3d(-2px, -2px, 0);
+  }
+  62% {
+    transform: translate3d(2px, 1px, 0);
+  }
+  82% {
+    transform: translate3d(-1px, -0.5px, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-table-shake {
+  animation: tableShake 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes dialImpactRing {
+  0% {
+    transform: scale(0.86);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.26);
+    opacity: 0;
+  }
+}
+
+.animate-dial-impact {
+  animation: dialImpactRing 680ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes dieSparkBurst {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(var(--sx, 36px), var(--sy, -26px), 0) scale(0.15);
+    opacity: 0;
+  }
+}
+
+.animate-die-spark {
+  animation: dieSparkBurst 520ms cubic-bezier(0.16, 0.88, 0.32, 1) forwards;
+}
+
+@keyframes stageSheenPass {
+  0% {
+    transform: translateX(-110%) skewX(-16deg);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translateX(180%) skewX(-16deg);
+    opacity: 0;
+  }
+}
+
+.animate-stage-sheen {
+  animation: stageSheenPass 1.15s ease-in-out infinite;
+}
+
+@keyframes dialAnticipate {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.985);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.015);
+  }
+}
+
+.animate-dial-anticipate {
+  animation: dialAnticipate 900ms ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-modal-enter,
   .animate-backdrop-enter,
@@ -908,7 +996,12 @@
   .animate-aurora,
   .animate-gem-float,
   .animate-pot-shimmer,
-  .animate-marquee {
+  .animate-marquee,
+  .animate-table-shake,
+  .animate-dial-impact,
+  .animate-die-spark,
+  .animate-stage-sheen,
+  .animate-dial-anticipate {
     animation: none;
   }
 
@@ -918,3 +1011,4 @@
     transform: none;
   }
 }
+

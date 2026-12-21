@@ -292,3 +292,34 @@ export function computeNeedleStopAngle(roll: number, spinTurns = 6): number {
   const clampedRoll = Math.min(99.99, Math.max(0, roll));
   return spinTurns * 360 + (clampedRoll / 100) * 360;
 }
+
+/**
+ * Pure smooth deceleration curve for the Upgrader dial spin.
+ * Maps elapsed progress [0, 1] -> { angleDeg, liveRoll, easedProgress, velocityNorm }.
+ * Uses quintic ease-out with a subtle suspenseful tail crawl so the final stop feels weighty.
+ */
+export function computeUpgraderSpinFrame(
+  rawProgress: number,
+  startAngleDeg: number,
+  targetAngleDeg: number,
+  finalRoll: number
+): { angleDeg: number; liveRoll: number; eased: number; velocityNorm: number } {
+  const t = Math.min(1, Math.max(0, rawProgress));
+  if (t >= 1) {
+    return {
+      angleDeg: targetAngleDeg,
+      liveRoll: Math.min(99.99, Math.max(0, round2(finalRoll))),
+      eased: 1,
+      velocityNorm: 0,
+    };
+  }
+  // Dramatic fast launch -> long hypnotic deceleration -> crisp hairline settle
+  const inv = 1 - t;
+  const eased = 1 - Math.pow(inv, 4.4);
+  const angleDeg = startAngleDeg + (targetAngleDeg - startAngleDeg) * eased;
+  const normalized = ((angleDeg % 360) + 360) % 360;
+  const liveRoll = round2(Math.min(99.99, (normalized / 360) * 100));
+  const velocityNorm = Math.min(1, Math.pow(inv, 2.2));
+  return { angleDeg, liveRoll, eased, velocityNorm };
+}
+

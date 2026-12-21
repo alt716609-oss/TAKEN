@@ -29,8 +29,10 @@ import {
   computeTargetFromChance,
   computeTargetFromMultiplier,
   computeUpgraderOdds,
+  computeUpgraderSpinFrame,
   resolveEffectiveUpgraderEdge,
   type UpgraderDirection,
+  type UpgraderOdds,
 } from '../lib/upgraderMath';
 import {
   classifyUpgraderPetTier,
@@ -105,16 +107,21 @@ export function UpgraderView({
   const [poolLoaded, setPoolLoaded] = useState(false);
 
   const [spinning, setSpinning] = useState(false);
+  const [lockedSpinOdds, setLockedSpinOdds] = useState<UpgraderOdds | null>(null);
+  const [liveSpinRoll, setLiveSpinRoll] = useState<number | null>(null);
+  const [impactFlashKey, setImpactFlashKey] = useState(0);
   const [needleAngle, setNeedleAngle] = useState(0);
-  const [needleTransition, setNeedleTransition] = useState('none');
   const [lastResult, setLastResult] = useState<UpgraderRollRecord | null>(null);
   const [displayRoll, setDisplayRoll] = useState<number | null>(null);
   const [burstKey, setBurstKey] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [recentRolls, setRecentRolls] = useState<UpgraderRollRecord[]>([]);
   const spinTimerRef = useRef<number | null>(null);
-  const tickTimerRef = useRef<number | null>(null);
+  const spinRafRef = useRef<number | null>(null);
+  const needleRef = useRef<HTMLDivElement | null>(null);
   const baseTurnsRef = useRef(0);
+  const lastAngleRef = useRef(0);
+  const lastTickSectorRef = useRef(-1);
 
   // Load real owner-stocked Upgrader pool & recent upgrades feed
   useEffect(() => {
@@ -172,7 +179,7 @@ export function UpgraderView({
   useEffect(() => {
     return () => {
       if (spinTimerRef.current) window.clearTimeout(spinTimerRef.current);
-      if (tickTimerRef.current) window.clearInterval(tickTimerRef.current);
+      if (spinRafRef.current) cancelAnimationFrame(spinRafRef.current);
     };
   }, []);
 
@@ -232,6 +239,10 @@ export function UpgraderView({
     [totalStakeValue, totalTargetValue, direction, effectiveEdgePct]
   );
 
+  // During a spin, lock the exact snapshot of the odds so background balance/pool/settings
+  // refreshes or accidental UI updates can NEVER blank out the dial arc, %, multiplier, or win zone!
+  const activeDialOdds = spinning && lockedSpinOdds ? lockedSpinOdds : odds;
+
   // Grouped owner-stocked pets (strictly Huge / Titanic / Gargantuan)
   const groupedPoolPets = useMemo(() => {
     const q = poolSearch.trim().toLowerCase();
@@ -260,28 +271,31 @@ export function UpgraderView({
   );
 
   const handleApplyMultiplier = (mult: number) => {
+    if (spinning) return;
     playClick();
     setErrorMsg(null);
     setTargetMode('gems');
     setSelectedTargetPets([]);
     setActivePreset(`${mult}x`);
     if (totalStakeValue > 0) {
-      setTargetGems(computeTargetFromMultiplier(totalStakeValue, mult, settings.houseEdgePct));
+      setTargetGems(computeTargetFromMultiplier(totalStakeValue, mult, effectiveEdgePct));
     }
   };
 
   const handleApplyChance = (chancePct: number) => {
+    if (spinning) return;
     playClick();
     setErrorMsg(null);
     setTargetMode('gems');
     setSelectedTargetPets([]);
     setActivePreset(`${chancePct}%`);
     if (totalStakeValue > 0) {
-      setTargetGems(computeTargetFromChance(totalStakeValue, chancePct, settings.houseEdgePct));
+      setTargetGems(computeTargetFromChance(totalStakeValue, chancePct, effectiveEdgePct));
     }
   };
 
   const handleToggleStakePet = (id: string) => {
+    if (spinning) return;
     playClick();
     setErrorMsg(null);
     setSelectedStakePetIds((prev) =>
@@ -290,6 +304,7 @@ export function UpgraderView({
   };
 
   const handleAddTargetStockPet = (stockIds: string[], sample: UpgraderStockPetItem) => {
+    if (spinning) return;
     playClick();
     setErrorMsg(null);
     setTargetMode('pets');
@@ -316,27 +331,30 @@ export function UpgraderView({
   };
 
   const handleRemoveTargetStockPet = (stockId: string) => {
+    if (spinning) return;
     playClick();
     setSelectedTargetPets((prev) => prev.filter((p) => p.stockId !== stockId));
   };
 
   const handleSelectGemPool = () => {
+    if (spinning) return;
     playClick();
     setTargetMode('gems');
     setSelectedTargetPets([]);
     setActivePreset('2x');
     if (totalStakeValue > 0) {
-      setTargetGems(computeTargetFromMultiplier(totalStakeValue, 2, settings.houseEdgePct));
+      setTargetGems(computeTargetFromMultiplier(totalStakeValue, 2, effectiveEdgePct));
     }
   };
 
   const handleClearTargets = () => {
+    if (spinning) return;
     playClick();
     setSelectedTargetPets([]);
     setTargetMode('gems');
     setActivePreset('2x');
     setTargetGems(
-      totalStakeValue > 0 ? computeTargetFromMultiplier(totalStakeValue, 2, settings.houseEdgePct) : 0
+      totalStakeValue > 0 ? computeTargetFromMultiplier(totalStakeValue, 2, effectiveEdgePct) : 0
     );
   };
 
@@ -355,10 +373,83 @@ export function UpgraderView({
       return;
     }
 
+    // Snapshot the exact odds & selections before any network request or state update
+    const spinOddsSnapshot: UpgraderOdds = { ...odds };
+    const stakedPetCount = selectedStakePetIds.length;
+    const wasPetTarget = targetMode === 'pets';
+    const submittedStakeGems = parsedStakeGems;
+
     setErrorMsg(null);
+    setLockedSpinOdds(spinOddsSnapshot);
     setSpinning(true);
     setDisplayRoll(null);
+    setLiveSpinRoll(null);
     setLastResult(null);
+
+    const finalizeSpin = (rollRec: UpgraderRollRecord, data: any) => {
+      if (spinRafRef.current) {
+        cancelAnimationFrame(spinRafRef.current);
+        spinRafRef.current = null;
+      }
+      setSpinning(false);
+      setLiveSpinRoll(null);
+      setLastResult(rollRec);
+      setDisplayRoll(rollRec.roll);
+      setImpactFlashKey((k) => k + 1);
+      setLockedSpinOdds(null);
+
+      if (data.user) {
+        onSyncUser(data.user);
+      }
+      if (data.pool && typeof data.pool === 'object') {
+        setPool({
+          gems: Math.max(0, Math.round(Number(data.pool.gems) || 0)),
+          pets: Array.isArray(data.pool.pets) ? data.pool.pets : [],
+          updatedAtMs: Number(data.pool.updatedAtMs) || 0,
+        });
+      }
+      if (data.settings && typeof data.settings === 'object') {
+        setSettings({
+          mode: data.settings.mode || 'normal',
+          houseEdgePct: Number.isFinite(Number(data.settings.houseEdgePct))
+            ? Number(data.settings.houseEdgePct)
+            : UPGRADER_HOUSE_EDGE_PCT,
+          titanicHouseEdgePct:
+            data.settings.titanicHouseEdgePct != null
+              ? Number(data.settings.titanicHouseEdgePct)
+              : null,
+          gargantuanHouseEdgePct:
+            data.settings.gargantuanHouseEdgePct != null
+              ? Number(data.settings.gargantuanHouseEdgePct)
+              : null,
+          updatedAtMs: Number(data.settings.updatedAtMs) || 0,
+          updatedBy:
+            typeof data.settings.updatedBy === 'string'
+              ? data.settings.updatedBy
+              : undefined,
+        });
+      }
+      if (Array.isArray(data.recent)) {
+        setRecentRolls(data.recent);
+      }
+      if (stakedPetCount > 0) {
+        setSelectedStakePetIds([]);
+      }
+      if (wasPetTarget && rollRec.won) {
+        setSelectedTargetPets([]);
+      }
+      if (data.user && submittedStakeGems > (data.user.gems || 0)) {
+        setStakeGemsInput(String(Math.max(0, Math.round(data.user.gems || 0))));
+      }
+
+      if (rollRec.won) {
+        setBurstKey((k) => k + 1);
+        playWinFanfare();
+        onCelebrate?.();
+      } else {
+        playLossThud();
+      }
+    };
 
     try {
       const headers = await buildAuthHeaders();
@@ -371,9 +462,9 @@ export function UpgraderView({
         },
         body: JSON.stringify({
           stakePets: selectedStakePets,
-          stakeGems: parsedStakeGems,
-          targetPets: targetMode === 'pets' ? selectedTargetPets : [],
-          targetGems: targetMode === 'gems' ? totalTargetValue : 0,
+          stakeGems: submittedStakeGems,
+          targetPets: wasPetTarget ? selectedTargetPets : [],
+          targetGems: wasPetTarget ? 0 : totalTargetValue,
           direction,
           clientSeed,
         }),
@@ -381,106 +472,96 @@ export function UpgraderView({
       const data = await res.json();
       if (!res.ok || !data?.ok || !data?.result) {
         setSpinning(false);
+        setLockedSpinOdds(null);
+        setLiveSpinRoll(null);
         setErrorMsg(data?.error || 'Could not execute upgrade.');
         return;
       }
 
       const rollRec: UpgraderRollRecord = data.result;
+      const prefersReduced =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-      // Smoothly wind & spin precision needle to the exact SHA-256 roll angle
       baseTurnsRef.current += 6;
+      const startAngle = lastAngleRef.current;
       const targetDeg = computeNeedleStopAngle(rollRec.roll, baseTurnsRef.current);
-      setNeedleTransition('transform 3.6s cubic-bezier(0.08, 0.92, 0.14, 1)');
-      setNeedleAngle(targetDeg);
 
-      // Subtle rising ticks as needle whips past rim markers
-      let step = 0;
-      if (tickTimerRef.current) window.clearInterval(tickTimerRef.current);
-      tickTimerRef.current = window.setInterval(() => {
-        step++;
-        if (step <= 10) {
-          playCoinTick(Math.min(8, Math.floor(step / 1.4)));
-        } else if (tickTimerRef.current) {
-          window.clearInterval(tickTimerRef.current);
-          tickTimerRef.current = null;
+      if (prefersReduced) {
+        lastAngleRef.current = targetDeg;
+        setNeedleAngle(targetDeg);
+        if (needleRef.current) {
+          needleRef.current.style.transform = `rotate(${targetDeg}deg)`;
         }
-      }, 280);
+        finalizeSpin(rollRec, data);
+        return;
+      }
 
-      spinTimerRef.current = window.setTimeout(() => {
-        if (tickTimerRef.current) {
-          window.clearInterval(tickTimerRef.current);
-          tickTimerRef.current = null;
-        }
-        setSpinning(false);
-        setLastResult(rollRec);
-        setDisplayRoll(rollRec.roll);
+      // Single requestAnimationFrame loop keeps needle angle, live roll readout,
+      // and velocity-scaled rim ticks locked together with zero dropped frames or blank flashes.
+      const SPIN_DURATION_MS = 3400;
+      const startTime = performance.now();
+      let lastReadoutUpdate = 0;
+      let tickCount = 0;
+      lastTickSectorRef.current = Math.floor(startAngle / 30);
 
-        if (data.user) {
-          onSyncUser(data.user);
-        }
-        if (data.pool && typeof data.pool === 'object') {
-          setPool({
-            gems: Math.max(0, Math.round(Number(data.pool.gems) || 0)),
-            pets: Array.isArray(data.pool.pets) ? data.pool.pets : [],
-            updatedAtMs: Number(data.pool.updatedAtMs) || 0,
-          });
-        }
-        if (data.settings && typeof data.settings === 'object') {
-          setSettings({
-            mode: data.settings.mode || 'normal',
-            houseEdgePct: Number.isFinite(Number(data.settings.houseEdgePct))
-              ? Number(data.settings.houseEdgePct)
-              : UPGRADER_HOUSE_EDGE_PCT,
-            titanicHouseEdgePct:
-              data.settings.titanicHouseEdgePct != null
-                ? Number(data.settings.titanicHouseEdgePct)
-                : null,
-            gargantuanHouseEdgePct:
-              data.settings.gargantuanHouseEdgePct != null
-                ? Number(data.settings.gargantuanHouseEdgePct)
-                : null,
-            updatedAtMs: Number(data.settings.updatedAtMs) || 0,
-            updatedBy:
-              typeof data.settings.updatedBy === 'string'
-                ? data.settings.updatedBy
-                : undefined,
-          });
-        }
-        if (Array.isArray(data.recent)) {
-          setRecentRolls(data.recent);
-        }
-        // Remove staked pets that were consumed and reset target pets so stale stock isn't re-rolled
-        if (selectedStakePetIds.length > 0) {
-          setSelectedStakePetIds([]);
-        }
-        if (targetMode === 'pets' && rollRec.won) {
-          setSelectedTargetPets([]);
-        }
-        if (data.user && parsedStakeGems > (data.user.gems || 0)) {
-          setStakeGemsInput(String(Math.max(0, Math.round(data.user.gems || 0))));
+      const stepFrame = (now: number) => {
+        const progress = Math.min(1, (now - startTime) / SPIN_DURATION_MS);
+        const frame = computeUpgraderSpinFrame(progress, startAngle, targetDeg, rollRec.roll);
+
+        lastAngleRef.current = frame.angleDeg;
+        if (needleRef.current) {
+          needleRef.current.style.transform = `rotate(${frame.angleDeg}deg)`;
         }
 
-        if (rollRec.won) {
-          setBurstKey((k) => k + 1);
-          playWinFanfare();
-          onCelebrate?.();
+        // Update React live digital roll readout cleanly (~24Hz to stay butter-smooth)
+        if (now - lastReadoutUpdate >= 42 || progress >= 1) {
+          lastReadoutUpdate = now;
+          setLiveSpinRoll(frame.liveRoll);
+        }
+
+        // Velocity-scaled subtle tick sounds as needle sweeps past rim markers
+        const sector = Math.floor(frame.angleDeg / 36);
+        if (sector !== lastTickSectorRef.current && tickCount < 16 && progress < 0.94) {
+          lastTickSectorRef.current = sector;
+          if (frame.velocityNorm < 0.65 || tickCount % 2 === 0) {
+            tickCount++;
+            playCoinTick(Math.min(8, Math.floor((1 - frame.velocityNorm) * 9)));
+          }
+        }
+
+        if (progress < 1) {
+          spinRafRef.current = requestAnimationFrame(stepFrame);
         } else {
-          playLossThud();
+          setNeedleAngle(targetDeg);
+          spinRafRef.current = null;
+          finalizeSpin(rollRec, data);
         }
-      }, 3720);
+      };
+
+      spinRafRef.current = requestAnimationFrame(stepFrame);
     } catch (err) {
+      if (spinRafRef.current) {
+        cancelAnimationFrame(spinRafRef.current);
+        spinRafRef.current = null;
+      }
       setSpinning(false);
+      setLockedSpinOdds(null);
+      setLiveSpinRoll(null);
       setErrorMsg(err instanceof Error ? err.message : 'Network error during upgrade.');
     }
   };
 
-  // SVG Dial Geometry
+  // SVG Dial Geometry — ALWAYS driven by activeDialOdds so nothing disappears while spinning
   const DIAL_R = 112;
   const CIRCUMFERENCE = 2 * Math.PI * DIAL_R;
-  const winArcLength = odds.valid ? (odds.winChance / 100) * CIRCUMFERENCE : 0;
+  const winArcLength = activeDialOdds.valid ? (activeDialOdds.winChance / 100) * CIRCUMFERENCE : 0;
   // For 'under': start at 12 o'clock (-90deg), sweep clockwise by winChance%
   // For 'over': start at (100 - winChance)% around circle clockwise from 12 o'clock
-  const arcStartDeg = direction === 'under' ? -90 : -90 + ((100 - odds.winChance) / 100) * 360;
+  const arcStartDeg =
+    activeDialOdds.direction === 'under'
+      ? -90
+      : -90 + ((100 - activeDialOdds.winChance) / 100) * 360;
 
   return (
     <div className="max-w-6xl mx-auto p-4 sm:p-5 lg:p-6 space-y-5 pb-20 md:pb-10">
@@ -601,32 +682,35 @@ export function UpgraderView({
                   <input
                     type="text"
                     inputMode="numeric"
+                    disabled={spinning}
                     value={stakeGemsInput}
                     onChange={(e) => setStakeGemsInput(e.target.value.replace(/[^0-9]/g, ''))}
                     placeholder="Enter gems to stake..."
                     data-testid="upgrader-stake-gems-input"
-                    className="w-full rounded-xl bg-[var(--header-top-bg)] border border-[var(--vault-border)] focus:border-rose-500 pl-9 pr-24 py-3 text-sm font-mono-num font-bold text-white placeholder-slate-500 focus:outline-none"
+                    className="w-full rounded-xl bg-[var(--header-top-bg)] border border-[var(--vault-border)] focus:border-rose-500 pl-9 pr-24 py-3 text-sm font-mono-num font-bold text-white placeholder-slate-500 focus:outline-none disabled:opacity-60"
                   />
                   <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
                     <button
                       type="button"
+                      disabled={spinning}
                       onClick={() => {
                         playClick();
                         const next = user ? Math.floor(gemsBalance / 2) : 50_000_000;
                         setStakeGemsInput(String(next));
                       }}
-                      className="px-2 py-1 rounded-md bg-[var(--vault-elevated)] hover:brightness-115 text-[10px] font-bold text-slate-200 cursor-pointer"
+                      className="px-2 py-1 rounded-md bg-[var(--vault-elevated)] hover:brightness-115 text-[10px] font-bold text-slate-200 cursor-pointer disabled:opacity-50"
                     >
                       1/2
                     </button>
                     <button
                       type="button"
+                      disabled={spinning}
                       onClick={() => {
                         playClick();
                         const next = user ? gemsBalance : 100_000_000;
                         setStakeGemsInput(String(next));
                       }}
-                      className="px-2 py-1 rounded-md bg-[var(--vault-elevated)] hover:brightness-115 text-[10px] font-bold text-amber-300 cursor-pointer"
+                      className="px-2 py-1 rounded-md bg-[var(--vault-elevated)] hover:brightness-115 text-[10px] font-bold text-amber-300 cursor-pointer disabled:opacity-50"
                     >
                       Max
                     </button>
@@ -637,11 +721,12 @@ export function UpgraderView({
                     <button
                       key={amt}
                       type="button"
+                      disabled={spinning}
                       onClick={() => {
                         playClick();
                         setStakeGemsInput(String(user ? Math.min(gemsBalance, amt) : amt));
                       }}
-                      className="px-2.5 py-1 rounded-lg bg-[var(--header-top-bg)] hover:bg-[var(--vault-elevated)] border border-[var(--vault-border)] text-[11px] font-mono-num text-slate-300 cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-[var(--header-top-bg)] hover:bg-[var(--vault-elevated)] border border-[var(--vault-border)] text-[11px] font-mono-num text-slate-300 cursor-pointer disabled:opacity-50"
                     >
                       {formatGems(amt)}
                     </button>
@@ -671,8 +756,9 @@ export function UpgraderView({
                         <button
                           key={pet.id}
                           type="button"
+                          disabled={spinning}
                           onClick={() => handleToggleStakePet(pet.id)}
-                          className={`rounded-xl p-2 border text-left transition-all cursor-pointer flex items-center gap-2 ${
+                          className={`rounded-xl p-2 border text-left transition-all cursor-pointer flex items-center gap-2 disabled:opacity-55 ${
                             active
                               ? 'bg-rose-500/15 border-rose-500 text-white'
                               : 'bg-[var(--header-top-bg)] border-[var(--vault-border)] hover:border-slate-500 text-slate-300'
@@ -748,11 +834,34 @@ export function UpgraderView({
 
           {/* Dial SVG */}
           <div className="relative mx-auto w-[264px] h-[264px] sm:w-[288px] sm:h-[288px] shrink-0">
+            {/* Expanding impact shockwave ring when dial stops */}
+            {impactFlashKey > 0 && lastResult && (
+              <div
+                key={`dial-ring-${impactFlashKey}`}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-1 rounded-full border-2 animate-dial-impact"
+                style={{
+                  borderColor: lastResult.won ? '#34d399' : '#fb7185',
+                  boxShadow: lastResult.won
+                    ? '0 0 28px rgba(16,185,129,0.75)'
+                    : '0 0 28px rgba(244,63,94,0.75)',
+                }}
+              />
+            )}
+
+            {/* Anticipation pulse ring while waiting on roll */}
+            {spinning && liveSpinRoll === null && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-2 rounded-full border border-emerald-400/55 animate-dial-anticipate"
+              />
+            )}
+
             <svg viewBox="0 0 280 280" className="absolute inset-0 w-full h-full drop-shadow-[0_14px_30px_rgba(0,0,0,0.7)]">
               <defs>
-                <linearGradient id="upg-win-arc" x1="0%" y1="0%" x2="100%" y2="100%">
+                <linearGradient id="upg-win-arc" gradientUnits="userSpaceOnUse" x1="28" y1="28" x2="252" y2="252">
                   <stop offset="0%" stopColor="#34d399" />
-                  <stop offset="60%" stopColor="#10b981" />
+                  <stop offset="55%" stopColor="#10b981" />
                   <stop offset="100%" stopColor="#38bdf8" />
                 </linearGradient>
                 <radialGradient id="upg-dial-core" cx="50%" cy="35%" r="65%">
@@ -769,39 +878,55 @@ export function UpgraderView({
                 fill="rgba(255,255,255,0.03)"
                 stroke={
                   lastResult?.won
-                    ? 'rgba(52,211,153,0.65)'
+                    ? 'rgba(52,211,153,0.72)'
                     : lastResult && !lastResult.won
-                      ? 'rgba(244,63,94,0.6)'
-                      : 'rgba(148,163,184,0.2)'
+                      ? 'rgba(244,63,94,0.68)'
+                      : spinning
+                        ? 'rgba(56,189,248,0.52)'
+                        : 'rgba(148,163,184,0.2)'
                 }
                 strokeWidth="2"
               />
-              {/* Track background */}
+              {/* Track background (subtle crimson loss tint when odds are active) */}
               <circle
                 cx="140"
                 cy="140"
                 r={DIAL_R}
                 fill="url(#upg-dial-core)"
-                stroke="rgba(148,163,184,0.14)"
+                stroke={activeDialOdds.valid ? 'rgba(244,63,94,0.28)' : 'rgba(148,163,184,0.14)'}
                 strokeWidth="14"
               />
-              {/* Glowing Win Chance Arc */}
-              {odds.valid && (
-                <circle
-                  cx="140"
-                  cy="140"
-                  r={DIAL_R}
-                  fill="none"
-                  stroke="url(#upg-win-arc)"
-                  strokeWidth="14"
-                  strokeLinecap="round"
-                  strokeDasharray={`${winArcLength} ${CIRCUMFERENCE}`}
-                  transform={`rotate(${arcStartDeg} 140 140)`}
-                  style={{
-                    filter: 'drop-shadow(0 0 10px rgba(16, 185, 129, 0.72))',
-                    transition: 'stroke-dasharray 280ms ease, transform 280ms ease',
-                  }}
-                />
+              {/* Glowing Win Chance Arc — locked during spins so it NEVER disappears */}
+              {activeDialOdds.valid && (
+                <>
+                  <circle
+                    cx="140"
+                    cy="140"
+                    r={DIAL_R}
+                    fill="none"
+                    stroke="#10b981"
+                    strokeOpacity="0.28"
+                    strokeWidth="20"
+                    strokeLinecap="round"
+                    strokeDasharray={`${winArcLength} ${CIRCUMFERENCE}`}
+                    transform={`rotate(${arcStartDeg} 140 140)`}
+                  />
+                  <circle
+                    cx="140"
+                    cy="140"
+                    r={DIAL_R}
+                    fill="none"
+                    stroke="url(#upg-win-arc)"
+                    strokeWidth="14"
+                    strokeLinecap="round"
+                    strokeDasharray={`${winArcLength} ${CIRCUMFERENCE}`}
+                    transform={`rotate(${arcStartDeg} 140 140)`}
+                    style={{
+                      filter: 'drop-shadow(0 0 12px rgba(16, 185, 129, 0.82))',
+                      transition: spinning ? 'none' : 'stroke-dasharray 260ms ease, transform 260ms ease',
+                    }}
+                  />
+                </>
               )}
 
               {/* Subtle inner dashed radar ring */}
@@ -828,9 +953,9 @@ export function UpgraderView({
                     y2="52"
                     stroke={
                       isMajor
-                        ? 'rgba(255,255,255,0.8)'
+                        ? 'rgba(255,255,255,0.82)'
                         : isMid
-                          ? 'rgba(203,213,225,0.45)'
+                          ? 'rgba(203,213,225,0.48)'
                           : 'rgba(148,163,184,0.22)'
                     }
                     strokeWidth={isMajor ? '2.2' : '1.1'}
@@ -841,32 +966,48 @@ export function UpgraderView({
               })}
 
               {/* 25 / 50 / 75 Labels */}
-              <text x="218" y="144" textAnchor="middle" fill="rgba(148,163,184,0.7)" fontSize="10" fontWeight="700" fontFamily="var(--font-mono)">25</text>
-              <text x="140" y="218" textAnchor="middle" fill="rgba(148,163,184,0.7)" fontSize="10" fontWeight="700" fontFamily="var(--font-mono)">50</text>
-              <text x="62" y="144" textAnchor="middle" fill="rgba(148,163,184,0.7)" fontSize="10" fontWeight="700" fontFamily="var(--font-mono)">75</text>
+              <text x="218" y="144" textAnchor="middle" fill="rgba(148,163,184,0.72)" fontSize="10" fontWeight="700" fontFamily="var(--font-mono)">25</text>
+              <text x="140" y="218" textAnchor="middle" fill="rgba(148,163,184,0.72)" fontSize="10" fontWeight="700" fontFamily="var(--font-mono)">50</text>
+              <text x="62" y="144" textAnchor="middle" fill="rgba(148,163,184,0.72)" fontSize="10" fontWeight="700" fontFamily="var(--font-mono)">75</text>
             </svg>
 
             {/* Spinning Precision Needle */}
             <div
+              ref={needleRef}
+              data-testid="upgrader-needle"
               className="pointer-events-none absolute inset-0 origin-center flex items-start justify-center z-20"
               style={{
                 transform: `rotate(${needleAngle}deg)`,
-                transition: needleTransition,
                 willChange: 'transform',
               }}
             >
               <div className="flex flex-col items-center -mt-0.5">
                 <span
                   className="w-0 h-0 border-l-[9px] border-r-[9px] border-t-[18px] border-l-transparent border-r-transparent border-t-amber-300"
-                  style={{ filter: 'drop-shadow(0 2px 8px rgba(251,191,36,0.9))' }}
+                  style={{ filter: 'drop-shadow(0 2px 10px rgba(251,191,36,0.95))' }}
                 />
-                <span className="w-[3px] h-6 rounded-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.9)] -mt-1" />
+                <span className="w-[3px] h-7 rounded-full bg-white shadow-[0_0_10px_rgba(255,255,255,0.95)] -mt-1" />
               </div>
             </div>
 
             {/* Center Digital Readout */}
             <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center text-center px-6">
-              {displayRoll !== null && lastResult ? (
+              {spinning && liveSpinRoll !== null ? (
+                <>
+                  <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-sky-300 mb-1">
+                    Rolling
+                  </span>
+                  <span
+                    data-testid="upgrader-roll-readout"
+                    className="font-mono-num text-4xl font-extrabold tracking-tight text-white drop-shadow-[0_0_16px_rgba(56,189,248,0.45)]"
+                  >
+                    {liveSpinRoll.toFixed(2)}
+                  </span>
+                  <span className="mt-2 inline-flex items-center px-2.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/35 font-mono-num text-xs font-extrabold text-emerald-300">
+                    {activeDialOdds.valid ? `${activeDialOdds.multiplier.toFixed(2)}x` : '—'}
+                  </span>
+                </>
+              ) : displayRoll !== null && lastResult ? (
                 <>
                   <span
                     className={`text-[10px] font-extrabold uppercase tracking-[0.2em] px-2 py-0.5 rounded-md border mb-1 ${
@@ -895,7 +1036,7 @@ export function UpgraderView({
                     data-testid="upgrader-chance-readout"
                     className="font-mono-num text-4xl font-extrabold tracking-tight text-white"
                   >
-                    {odds.valid ? `${odds.winChance.toFixed(2)}%` : '—'}
+                    {activeDialOdds.valid ? `${activeDialOdds.winChance.toFixed(2)}%` : '—'}
                   </span>
                   <span className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400 mt-1">
                     {spinning ? 'Spinning...' : 'Win Chance'}
@@ -904,7 +1045,7 @@ export function UpgraderView({
                     data-testid="upgrader-multiplier-readout"
                     className="mt-2 inline-flex items-center px-2.5 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/35 font-mono-num text-xs font-extrabold text-rose-300"
                   >
-                    {odds.valid ? `${odds.multiplier.toFixed(2)}x` : '0.00x'}
+                    {activeDialOdds.valid ? `${activeDialOdds.multiplier.toFixed(2)}x` : '0.00x'}
                   </span>
                 </>
               )}
@@ -914,11 +1055,14 @@ export function UpgraderView({
           {/* Upgrade Action & Roll Under / Over */}
           <div className="w-full space-y-2.5 relative z-10">
             <div className="flex items-center justify-between text-[11px] font-mono-num text-slate-400 px-1">
-              <span>Win zone: <strong className="text-emerald-300">{odds.rangeLabel}</strong></span>
+              <span>
+                Win zone:{' '}
+                <strong className="text-emerald-300">{activeDialOdds.rangeLabel}</strong>
+              </span>
               <span>
                 Edge:{' '}
                 <strong className="text-amber-300">
-                  {effectiveEdgePct}%
+                  {activeDialOdds.houseEdgePct}%
                   {appliedTier === 'gargantuan'
                     ? ' · Garg'
                     : appliedTier === 'titanic'
@@ -1048,8 +1192,9 @@ export function UpgraderView({
                   <button
                     key={pet.stockId}
                     type="button"
+                    disabled={spinning}
                     onClick={() => handleRemoveTargetStockPet(pet.stockId)}
-                    className="group relative rounded-xl p-2 bg-emerald-500/10 border border-emerald-500/40 text-left flex items-center gap-2 cursor-pointer"
+                    className="group relative rounded-xl p-2 bg-emerald-500/10 border border-emerald-500/40 text-left flex items-center gap-2 cursor-pointer disabled:opacity-55"
                   >
                     <PetThumbnail pet={pet} sizeClass="w-8 h-8" />
                     <div className="min-w-0 flex-1">
@@ -1087,8 +1232,9 @@ export function UpgraderView({
                     <button
                       key={mult}
                       type="button"
+                      disabled={spinning}
                       onClick={() => handleApplyMultiplier(mult)}
-                      className={`py-2 rounded-lg text-xs font-mono-num font-bold border transition-all cursor-pointer ${
+                      className={`py-2 rounded-lg text-xs font-mono-num font-bold border transition-all cursor-pointer disabled:opacity-50 ${
                         active
                           ? 'bg-rose-500/20 border-rose-500 text-white'
                           : 'bg-[var(--header-top-bg)] border-[var(--vault-border)] text-slate-300 hover:border-slate-500 hover:text-white'
@@ -1113,8 +1259,9 @@ export function UpgraderView({
                     <button
                       key={ch}
                       type="button"
+                      disabled={spinning}
                       onClick={() => handleApplyChance(ch)}
-                      className={`py-1.5 rounded-lg text-xs font-mono-num font-bold border transition-all cursor-pointer ${
+                      className={`py-1.5 rounded-lg text-xs font-mono-num font-bold border transition-all cursor-pointer disabled:opacity-50 ${
                         active
                           ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
                           : 'bg-[var(--header-top-bg)] border-[var(--vault-border)] text-slate-300 hover:border-slate-500'
@@ -1141,8 +1288,9 @@ export function UpgraderView({
             {(selectedTargetPets.length > 0 || totalTargetValue > 0) && (
               <button
                 type="button"
+                disabled={spinning}
                 onClick={handleClearTargets}
-                className="btn-surface px-3 py-2 rounded-lg text-xs font-semibold text-slate-300 hover:text-white inline-flex items-center gap-1.5 cursor-pointer"
+                className="btn-surface px-3 py-2 rounded-lg text-xs font-semibold text-slate-300 hover:text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Clear</span>
@@ -1245,8 +1393,9 @@ export function UpgraderView({
           {pool.gems > 0 && (
             <button
               type="button"
+              disabled={spinning}
               onClick={handleSelectGemPool}
-              className={`group rounded-xl p-3 border text-center flex flex-col items-center justify-between gap-2 transition-all cursor-pointer ${
+              className={`group rounded-xl p-3 border text-center flex flex-col items-center justify-between gap-2 transition-all cursor-pointer disabled:opacity-55 ${
                 targetMode === 'gems'
                   ? 'bg-sky-500/15 border-sky-400 shadow-[0_0_20px_-8px_rgba(56,189,248,0.6)]'
                   : 'bg-[var(--header-top-bg)] border-[var(--vault-border)] hover:border-sky-400/60'

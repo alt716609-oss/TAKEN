@@ -41,10 +41,12 @@ export function DiceMatchModal({
   onCelebrate,
 }: DiceMatchModalProps) {
   const [rolling, setRolling] = useState(false);
+  const [tableShakeKey, setTableShakeKey] = useState(0);
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [burstKey, setBurstKey] = useState(0);
   const [roundBurstKey, setRoundBurstKey] = useState(0);
   const lastBurstRoundRef = useRef<string>('');
+  const lastImpactRoundRef = useRef<string>('');
   const celebratedRoomIdRef = useRef<string | null>(null);
   const advanceRef = useRef(onAdvanceAutoRound);
   advanceRef.current = onAdvanceAutoRound;
@@ -56,7 +58,7 @@ export function DiceMatchModal({
       (room.leftPlayer.uid === currentUid || room.rightPlayer?.uid === currentUid || isOwner)
   );
 
-  // Automatic round roller — zero manual roll buttons
+  // Automatic round roller — resets rolling cleanly whenever a new round lands
   useEffect(() => {
     if (!open || !room) {
       setRolling(false);
@@ -73,14 +75,20 @@ export function DiceMatchModal({
       return;
     }
 
+    // Always drop back to landed/settle state when a new round arrives so
+    // staggered physics landings fire reliably every single round!
+    setRolling(false);
+
     if (!canDriveAutoRoll) {
       return;
     }
 
     const isBotHosted = isBotUid(room.leftPlayer.uid);
     const isPrimaryRoller = currentUid === room.leftPlayer.uid || (isOwner && isBotHosted);
-    const preDelayMs = isPrimaryRoller ? 760 : 1650;
-    const animDurationMs = isColorMode ? 1050 : 760;
+    // Give completed landing enough breathing room to savor the bounce, sparks & hit badges
+    const hasPriorRoll = room.rounds.length > 0;
+    const preDelayMs = isPrimaryRoller ? (hasPriorRoll ? 1350 : 620) : 2100;
+    const animDurationMs = isColorMode ? 1480 : 1080;
 
     let cancelled = false;
     let rollTimerId: number | undefined;
@@ -95,9 +103,8 @@ export function DiceMatchModal({
         try {
           await advanceRef.current(room);
         } finally {
-          if (!cancelled) {
-            setRolling(false);
-          }
+          // Even if the round update triggers cleanup slightly later, safely settle
+          setRolling(false);
         }
       }, animDurationMs);
     }, preDelayMs);
@@ -117,6 +124,8 @@ export function DiceMatchModal({
     room?.rightPlayer?.uid,
     canDriveAutoRoll,
     currentUid,
+    isColorMode,
+    isOwner,
   ]);
 
   // Trigger celebratory micro-burst on every Color Dice round that lands a color hit
@@ -132,6 +141,12 @@ export function DiceMatchModal({
       setRoundBurstKey((k) => k + 1);
     }
   }, [open, room, rolling, isColorMode]);
+
+  const handleDieImpact = (roundSig: string | undefined) => {
+    if (!roundSig || lastImpactRoundRef.current === roundSig) return;
+    lastImpactRoundRef.current = roundSig;
+    setTableShakeKey((k) => k + 1);
+  };
 
   // Play win/loss sound once when match completes while modal is open
   useEffect(() => {
@@ -245,23 +260,49 @@ export function DiceMatchModal({
         </div>
 
         {/* Center True 3D Dice Stage */}
-        <div className="pt-4 pb-2 px-3 rounded-2xl border border-white/[0.06] flex flex-col items-center relative overflow-hidden bg-[radial-gradient(ellipse_70%_75%_at_50%_45%,rgba(168,85,247,0.18)_0%,rgba(16,185,129,0.1)_48%,rgba(8,13,20,0.85)_100%)]">
-          {/* Dynamic stage spotlight sweep while cubes tumble */}
+        <div
+          key={`stage-${tableShakeKey}`}
+          className={`pt-6 pb-4 px-3 sm:px-5 rounded-2xl border border-white/[0.08] flex flex-col items-center relative overflow-hidden bg-[radial-gradient(ellipse_78%_78%_at_50%_42%,rgba(168,85,247,0.2)_0%,rgba(16,185,129,0.12)_44%,rgba(6,10,16,0.94)_100%)] shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_20px_40px_-24px_rgba(0,0,0,0.95)] ${
+            tableShakeKey > 0 ? 'animate-table-shake' : ''
+          }`}
+        >
+          {/* Overhead studio spotlight cone */}
           <div
             aria-hidden="true"
             className={`pointer-events-none absolute inset-0 transition-opacity duration-300 ${
-              rolling ? 'opacity-100' : 'opacity-40'
+              rolling ? 'opacity-100' : 'opacity-50'
             }`}
             style={{
               background:
-                'radial-gradient(circle at 50% 42%, rgba(255,255,255,0.14) 0%, rgba(168,85,247,0.12) 32%, transparent 66%)',
+                'radial-gradient(circle at 50% 34%, rgba(255,255,255,0.16) 0%, rgba(168,85,247,0.14) 30%, transparent 66%)',
+            }}
+          />
+          {/* Traveling glass light sheen while dice tumble */}
+          {rolling && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 w-1/2 animate-stage-sheen"
+              style={{
+                background:
+                  'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.12) 50%, transparent 100%)',
+              }}
+            />
+          )}
+          {/* Velvet studio table horizon surface */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-4 bottom-[96px] h-[54px] rounded-[50%] opacity-65"
+            style={{
+              background:
+                'radial-gradient(ellipse at center, rgba(52,211,153,0.18) 0%, rgba(16,185,129,0.06) 45%, transparent 72%)',
+              borderTop: '1px solid rgba(255,255,255,0.07)',
             }}
           />
           <ParticleBurst
             triggerKey={room.status === 'completed' ? burstKey : roundBurstKey}
             palette={room.status === 'completed' ? 'emerald' : 'gold'}
-            count={room.status === 'completed' ? 30 : 16}
-            spread={room.status === 'completed' ? 180 : 120}
+            count={room.status === 'completed' ? 32 : 18}
+            spread={room.status === 'completed' ? 190 : 130}
           />
           {isColorMode ? (
             <>
@@ -274,15 +315,17 @@ export function DiceMatchModal({
                   return (
                     <DieCube3D
                       key={`cdie-${idx}`}
+                      index={idx}
                       value={colorDieValues[idx]}
                       color={dieColor}
                       rolling={rolling}
-                      size={76}
-                      delayMs={idx * 90}
+                      size={78}
+                      delayMs={idx * 95}
                       label={latestRoll ? dieColor : undefined}
                       hitLabel={hit}
                       highlighted={Boolean(hit)}
                       rollSeedKey={landKey ? `c${idx}-${landKey}` : undefined}
+                      onImpact={idx === 0 ? () => handleDieImpact(landKey) : undefined}
                     />
                   );
                 })}
@@ -302,38 +345,43 @@ export function DiceMatchModal({
             </>
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-3">
+              <div className="relative z-10 flex flex-wrap items-center justify-center gap-1 sm:gap-3">
                 <DieCube3D
+                  index={0}
                   value={latestRoll ? latestRoll.leftValues[0] : null}
                   color={leftColors[0]}
                   rolling={rolling}
-                  size={64}
+                  size={66}
                   delayMs={0}
                   rollSeedKey={landKey ? `l0-${landKey}` : undefined}
+                  onImpact={() => handleDieImpact(landKey)}
                 />
                 <DieCube3D
+                  index={1}
                   value={latestRoll ? latestRoll.leftValues[1] : null}
                   color={leftColors[1]}
                   rolling={rolling}
-                  size={64}
-                  delayMs={70}
+                  size={66}
+                  delayMs={85}
                   rollSeedKey={landKey ? `l1-${landKey}` : undefined}
                 />
                 <div className="px-1 sm:px-2 text-xs font-extrabold text-slate-500 font-display">VS</div>
                 <DieCube3D
+                  index={2}
                   value={latestRoll ? latestRoll.rightValues[0] : null}
                   color={rightColors[0]}
                   rolling={rolling}
-                  size={64}
-                  delayMs={120}
+                  size={66}
+                  delayMs={150}
                   rollSeedKey={landKey ? `r0-${landKey}` : undefined}
                 />
                 <DieCube3D
+                  index={3}
                   value={latestRoll ? latestRoll.rightValues[1] : null}
                   color={rightColors[1]}
                   rolling={rolling}
-                  size={64}
-                  delayMs={180}
+                  size={66}
+                  delayMs={220}
                   rollSeedKey={landKey ? `r1-${landKey}` : undefined}
                 />
               </div>

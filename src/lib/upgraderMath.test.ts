@@ -151,3 +151,19 @@ test('resolveEffectiveUpgraderEdge applies Titanic and Gargantuan overrides clea
     { houseEdgePct: 50, appliedTier: 'base' }
   );
 });
+
+test('computeUpgraderSpinFrame smoothly decelerates to the exact final roll angle', async () => {
+  const { computeUpgraderSpinFrame } = await import('./upgraderMath.ts');
+  const target = computeNeedleStopAngle(42.5, 6);
+  const startFrame = computeUpgraderSpinFrame(0, 0, target, 42.5);
+  const midFrame = computeUpgraderSpinFrame(0.5, 0, target, 42.5);
+  const endFrame = computeUpgraderSpinFrame(1, 0, target, 42.5);
+
+  assert.equal(startFrame.angleDeg, 0);
+  assert.ok(midFrame.angleDeg > target * 0.85, 'ease-out should cover most travel by halfway');
+  assert.ok(midFrame.velocityNorm < startFrame.velocityNorm);
+  assert.equal(endFrame.angleDeg, target);
+  assert.equal(endFrame.liveRoll, 42.5);
+  assert.equal(endFrame.velocityNorm, 0);
+});
+
